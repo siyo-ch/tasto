@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import os.log
 
 enum LogCategory: String {
     case system = "SYS"
@@ -29,6 +30,7 @@ struct LogEntry: Identifiable {
 final class LogStore: ObservableObject {
     @Published private(set) var entries: [LogEntry] = []
     private let maxEntries = 500
+    private let osLog = Logger(subsystem: "com.volkey.poc", category: "PoC")
 
     func log(_ category: LogCategory, _ message: String) {
         let entry = LogEntry(timestamp: Date(), category: category, message: message)
@@ -36,7 +38,7 @@ final class LogStore: ObservableObject {
         if entries.count > maxEntries {
             entries.removeFirst(entries.count - maxEntries)
         }
-        print(entry.formattedLine)
+        osLog.info("\(entry.formattedLine, privacy: .public)")
     }
 
     nonisolated func logAsync(_ category: LogCategory, _ message: String) {

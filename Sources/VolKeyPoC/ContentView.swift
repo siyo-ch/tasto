@@ -171,21 +171,13 @@ struct ContentView: View {
                     .buttonStyle(.bordered)
                     .frame(maxWidth: .infinity)
                 } else {
-                    Button("打开 Mac 蓝牙设置（去 iPhone 端配对）") {
+                    Button("打开 Mac 蓝牙设置（去 iPhone 点本 Mac 连接）") {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
                             NSWorkspace.shared.open(url)
                         }
                     }
                     .buttonStyle(.borderedProminent)
                     .frame(maxWidth: .infinity)
-
-                    if let iphone = primaryIPhone {
-                        Button(hid.isConnectingOutgoing ? "连接中…" : "尝试回连") {
-                            hid.connectToPairedDevice(address: iphone.address)
-                        }
-                        .buttonStyle(.bordered)
-                        .disabled(hid.isConnectingOutgoing)
-                    }
                 }
             }
         } else {

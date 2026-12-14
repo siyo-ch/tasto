@@ -186,78 +186,14 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         logger.log(.hid, String(format: "setClassOfDevice(0x%06X, 90s) -> IOReturn=%d", cod, ret))
     }
 
-    // MARK: - Outgoing Reconnect to Paired Device
+    // MARK: - Outgoing Baseband Wake (Safe: NEVER calls openL2CAPChannelSync/Async on PSM 17!)
 
     func connectToPairedDevice(address: String) {
-        guard !isConnectingOutgoing else {
-            logger.log(.hid, "Outgoing connect already in progress; ignoring duplicate click.")
-            return
-        }
-        if !isServicePublished {
-            startService()
-        }
-        guard let device = IOBluetoothDevice(addressString: address) else {
-            logger.log(.hid, "Could not instantiate IOBluetoothDevice for \(address)")
-            return
-        }
-
-        // NOTE: Do NOT use openL2CAPChannelAsync on macOS 27 when baseband is closed —
-        // IOBluetooth has an internal 3s infinite retry loop in -[IOBluetoothL2CAPChannel connectionComplete:status:]
-        // that causes repeated Bluetooth pairing popups. Instead run a single-shot synchronous open on a worker queue.
-        isConnectingOutgoing = true
-        let devName = device.name ?? address
-        let devAddr = device.addressString ?? address
-        logger.log(.hid, "Single-shot outgoing HID connect to \(devName) [\(devAddr)]...")
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self else { return }
-            if !device.isConnected() {
-                let aclRet = device.openConnection(nil, withPageTimeout: 6000, authenticationRequired: false)
-                if aclRet != kIOReturnSuccess {
-                    Task { @MainActor [weak self] in
-                        self?.isConnectingOutgoing = false
-                        self?.logger.log(.hid, String(format: "ACL connect failed (%d / 0x%08X). Open Mac Bluetooth Settings & pair FROM iPhone instead.", aclRet, UInt32(bitPattern: aclRet)))
-                    }
-                    return
-                }
-            }
-
-            var ctrlCh: IOBluetoothL2CAPChannel?
-            let ctrlRet = device.openL2CAPChannelSync(&ctrlCh, withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl), delegate: self)
-            guard ctrlRet == kIOReturnSuccess, let ctrlCh else {
-                _ = device.closeConnection()
-                Task { @MainActor [weak self] in
-                    self?.isConnectingOutgoing = false
-                    self?.logger.log(.hid, String(format: "Outgoing PSM 0x11 rejected/timed out (%d). iPhone has not cached this Mac as HID yet — forget Mac on iPhone, open Mac Bluetooth Settings, then pair FROM iPhone.", ctrlRet))
-                }
-                return
-            }
-
-            var intrCh: IOBluetoothL2CAPChannel?
-            let intrRet = device.openL2CAPChannelSync(&intrCh, withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt), delegate: self)
-            guard intrRet == kIOReturnSuccess, let intrCh else {
-                _ = ctrlCh.close()
-                _ = device.closeConnection()
-                Task { @MainActor [weak self] in
-                    self?.isConnectingOutgoing = false
-                    self?.logger.log(.hid, String(format: "Outgoing PSM 0x13 failed (%d).", intrRet))
-                }
-                return
-            }
-
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.isConnectingOutgoing = false
-                self.controlChannel = ctrlCh
-                self.interruptChannel = intrCh
-                self.isControlChannelOpen = true
-                self.isInterruptChannelOpen = true
-                self.connectedDeviceName = devName
-                self.connectedDeviceAddress = devAddr
-                self.logger.log(.hid, "Outgoing HID L2CAP 0x11 + 0x13 OPEN & READY with \(devName)!")
-                self.refreshPairedDevices()
-            }
-        }
+        // NOTE: On macOS 27, calling IOBluetoothDevice.openL2CAPChannelSync/Async(PSM: 17)
+        // when the remote device (iPhone) does not advertise PSM 17 triggers an internal
+        // 3-second infinite retry loop on the main thread inside IOBluetooth.framework,
+        // freezing the entire app UI. Therefore outgoing L2CAP PSM 17 is intentionally disabled.
+        logger.log(.hid, "Outgoing L2CAP PSM 17 disabled on macOS 27 (IOBluetooth framework deadlock bug). Please tap this Mac in iPhone Settings -> Bluetooth to connect.")
     }
 
     func disconnectChannels() {
