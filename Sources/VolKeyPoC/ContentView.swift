@@ -208,7 +208,45 @@ struct ContentView: View {
                             ams.probeConnectedAMSPeers()
                         }
                         .buttonStyle(.bordered)
+
+                        Button(ams.isScanning ? "停止扫描" : "扫描附近 BLE") {
+                            ams.toggleScan()
+                        }
+                        .buttonStyle(.bordered)
                     }
+                }
+
+                if let msg = ams.lastFeedbackMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if !ams.discoveredPeers.isEmpty && !ams.isAMSReady {
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(ams.discoveredPeers.prefix(6)) { peer in
+                                HStack {
+                                    Text(peer.name)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                    Text("\(peer.rssi)dBm")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("直连试 AMS") {
+                                        ams.connectToPeer(id: peer.identifier)
+                                    }
+                                    .controlSize(.mini)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 110)
                 }
 
                 Toggle("Apple Watch 模式（广播健康设备 0x180D）", isOn: $ams.enableWatchHeartRateExperiment)

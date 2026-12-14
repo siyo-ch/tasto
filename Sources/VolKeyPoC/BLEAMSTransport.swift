@@ -29,6 +29,7 @@ final class BLEAMSTransport: NSObject, ObservableObject {
     @Published private(set) var lastLatencyMs: Double?
     @Published private(set) var mediaState = AMSMediaState()
     @Published private(set) var discoveredPeers: [DiscoveredBLEPeer] = []
+    @Published private(set) var lastFeedbackMessage: String?
 
     /// When enabled, also advertises Heart Rate Service (0x180D) so Apple Watch's
     /// Settings -> Bluetooth -> Health Devices can discover & bond with this Mac.
@@ -115,19 +116,15 @@ final class BLEAMSTransport: NSObject, ObservableObject {
     }
 
     private func beginAdvertisementPacket() {
-        var advertisedUUIDs: [CBUUID] = []
-        if enableWatchHeartRateExperiment {
-            // Put 16-bit 0x180D first so it fits inside the 28-byte primary BLE advertisement payload!
-            advertisedUUIDs = [Self.heartRateServiceUUID]
-        } else {
-            advertisedUUIDs = [Self.pairingServiceUUID]
-        }
-
-        let advData: [String: Any] = [
+        var advData: [String: Any] = [
             CBAdvertisementDataLocalNameKey: enableWatchHeartRateExperiment ? "VolKey Watch" : "VolKey BLE",
-            CBAdvertisementDataServiceUUIDsKey: advertisedUUIDs,
             CBAdvertisementDataSolicitedServiceUUIDsKey: [Self.amsServiceUUID]
         ]
+        // Keep primary 31-byte BLE ADV_IND uncluttered so 128-bit AMS Service Solicitation (18B)
+        // fits directly in the primary packet! Only add 16-bit 0x180D (4B) in Watch mode.
+        if enableWatchHeartRateExperiment {
+            advData[CBAdvertisementDataServiceUUIDsKey] = [Self.heartRateServiceUUID]
+        }
         peripheralManager.startAdvertising(advData)
     }
 
@@ -143,6 +140,7 @@ final class BLEAMSTransport: NSObject, ObservableObject {
 
     func probeConnectedAMSPeers() {
         guard centralManager.state == .poweredOn else {
+            lastFeedbackMessage = "蓝牙 Central 尚未就绪（\(centralStateText)）"
             logger.log(.ams, "CBCentralManager not powered on (\(centralStateText)).")
             return
         }
@@ -153,7 +151,10 @@ final class BLEAMSTransport: NSObject, ObservableObject {
             discoveredPeripheralMap[p.identifier] = p
         }
         if let first = connected.first {
+            lastFeedbackMessage = "发现已连 AMS 设备：\(first.name ?? first.identifier.uuidString)，正在连接…"
             connect(to: first)
+        } else {
+            lastFeedbackMessage = "当前暂无已建立的 AMS 连接（0 台）。可点「扫描附近 BLE」或去 iPhone 蓝牙点 VolKey BLE。"
         }
     }
 
@@ -167,6 +168,7 @@ final class BLEAMSTransport: NSObject, ObservableObject {
 
     func startScan() {
         guard centralManager.state == .poweredOn else {
+            lastFeedbackMessage = "无法扫描：蓝牙状态为 \(centralStateText)"
             logger.log(.ams, "Cannot scan: CBCentralManager is \(centralStateText).")
             return
         }
@@ -176,12 +178,14 @@ final class BLEAMSTransport: NSObject, ObservableObject {
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
         isScanning = true
+        lastFeedbackMessage = "正在扫描附近可连接的 BLE 设备…"
         logger.log(.ams, "Scanning nearby BLE peripherals (unfiltered)...")
     }
 
     func stopScan() {
         centralManager.stopScan()
         isScanning = false
+        lastFeedbackMessage = "已停止扫描（共发现 \(discoveredPeers.count) 台附近设备）"
         logger.log(.ams, "Stopped BLE scan.")
     }
 
@@ -444,16 +448,20 @@ extension BLEAMSTransport: CBCentralManagerDelegate {
         let connectable = (advertisementData[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue ?? true
         let svcUUIDs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.map(\.uuidString) ?? []
         let rssiVal = RSSI.intValue
+        let mfgData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
+        let isAppleDevice = (mfgData?.count ?? 0) >= 2 && mfgData![0] == 0x4C && mfgData![1] == 0x00
 
-        // Filter out completely unnamed, unconnectable noise beacons to keep the list usable
-        guard connectable || peripheral.name != nil || localName != nil else { return }
+        // Show named peripherals OR strong nearby connectable Apple devices (e.g. iPhone/Watch Continuity)
+        let hasName = (peripheral.name != nil || localName != nil)
+        guard connectable && (hasName || (isAppleDevice && rssiVal > -70)) else { return }
+        let displayName = hasName ? name : "Nearby Apple BLE (\(id.uuidString.prefix(6)))"
 
         Task { @MainActor [weak self] in
             guard let self else { return }
             self.discoveredPeripheralMap[id] = peripheral
             let peer = DiscoveredBLEPeer(
                 identifier: id,
-                name: name,
+                name: displayName,
                 rssi: rssiVal,
                 isConnectable: connectable,
                 advertisedServices: svcUUIDs
@@ -514,12 +522,14 @@ extension BLEAMSTransport: CBPeripheralDelegate {
             self.logger.log(.ams, "Discovered \(services.count) GATT service(s): [\(serviceUUIDs.joined(separator: ", "))]")
 
             if let amsService = services.first(where: { $0.uuid == Self.amsServiceUUID }) {
+                self.lastFeedbackMessage = "已发现 Apple Media Service (AMS)，正在建立控制通道…"
                 self.logger.log(.ams, "FOUND Apple Media Service (AMS)! Discovering characteristics...")
                 peripheral.discoverCharacteristics(
                     [Self.amsRemoteCommandUUID, Self.amsEntityUpdateUUID, Self.amsEntityAttrUUID],
                     for: amsService
                 )
             } else {
+                self.lastFeedbackMessage = "已连上，但该设备未暴露 AMS（发现 \(services.count) 个服务：\(serviceUUIDs.prefix(4).joined(separator: ", "))）"
                 self.logger.log(.ams, "AMS (89D3502B-...) NOT found on this peer. (Requires bonded/encrypted BLE link with iOS; on watchOS, watchOS may omit AMS.)")
             }
         }
