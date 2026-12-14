@@ -16,6 +16,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     @Published private(set) var connectedDeviceAddress: String?
     @Published private(set) var isControlChannelOpen = false
     @Published private(set) var isInterruptChannelOpen = false
+    @Published private(set) var isConnectingOutgoing = false
     @Published private(set) var lastLatencyMs: Double?
 
     @Published var profileMode: HIDProfileMode = .pureConsumerRemote
@@ -187,6 +188,10 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     // MARK: - Outgoing Reconnect to Paired Device
 
     func connectToPairedDevice(address: String) {
+        guard !isConnectingOutgoing else {
+            logger.log(.hid, "Outgoing connect already in progress; ignoring duplicate click.")
+            return
+        }
         if !isServicePublished {
             startService()
         }
@@ -194,20 +199,63 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             logger.log(.hid, "Could not instantiate IOBluetoothDevice for \(address)")
             return
         }
-        targetDeviceForOutgoing = device
-        logger.log(.hid, "Initiating outgoing HID L2CAP connect to \(device.name ?? address) [\(address)] (opening PSM 0x0011 Control first)...")
 
-        var ch: IOBluetoothL2CAPChannel?
-        let ret = device.openL2CAPChannelAsync(&ch, withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl), delegate: self)
-        if ret == kIOReturnSuccess {
-            if let ch {
-                self.controlChannel = ch
-                self.connectedDeviceName = device.name ?? address
-                self.connectedDeviceAddress = device.addressString ?? address
-                logger.log(.hid, "openL2CAPChannelAsync(0x0011) queued OK, awaiting l2capChannelOpenComplete...")
+        // NOTE: Do NOT use openL2CAPChannelAsync on macOS 27 when baseband is closed —
+        // IOBluetooth has an internal 3s infinite retry loop in -[IOBluetoothL2CAPChannel connectionComplete:status:]
+        // that causes repeated Bluetooth pairing popups. Instead run a single-shot synchronous open on a worker queue.
+        isConnectingOutgoing = true
+        let devName = device.name ?? address
+        let devAddr = device.addressString ?? address
+        logger.log(.hid, "Single-shot outgoing HID connect to \(devName) [\(devAddr)]...")
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            if !device.isConnected() {
+                let aclRet = device.openConnection(nil, withPageTimeout: 6000, authenticationRequired: false)
+                if aclRet != kIOReturnSuccess {
+                    Task { @MainActor [weak self] in
+                        self?.isConnectingOutgoing = false
+                        self?.logger.log(.hid, String(format: "ACL connect failed (%d / 0x%08X). Open Mac Bluetooth Settings & pair FROM iPhone instead.", aclRet, UInt32(bitPattern: aclRet)))
+                    }
+                    return
+                }
             }
-        } else {
-            logger.log(.hid, String(format: "openL2CAPChannelAsync(0x0011) failed immediately: IOReturn=%d (0x%08X)", ret, UInt32(bitPattern: ret)))
+
+            var ctrlCh: IOBluetoothL2CAPChannel?
+            let ctrlRet = device.openL2CAPChannelSync(&ctrlCh, withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl), delegate: self)
+            guard ctrlRet == kIOReturnSuccess, let ctrlCh else {
+                _ = device.closeConnection()
+                Task { @MainActor [weak self] in
+                    self?.isConnectingOutgoing = false
+                    self?.logger.log(.hid, String(format: "Outgoing PSM 0x11 rejected/timed out (%d). iPhone has not cached this Mac as HID yet — forget Mac on iPhone, open Mac Bluetooth Settings, then pair FROM iPhone.", ctrlRet))
+                }
+                return
+            }
+
+            var intrCh: IOBluetoothL2CAPChannel?
+            let intrRet = device.openL2CAPChannelSync(&intrCh, withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt), delegate: self)
+            guard intrRet == kIOReturnSuccess, let intrCh else {
+                _ = ctrlCh.close()
+                _ = device.closeConnection()
+                Task { @MainActor [weak self] in
+                    self?.isConnectingOutgoing = false
+                    self?.logger.log(.hid, String(format: "Outgoing PSM 0x13 failed (%d).", intrRet))
+                }
+                return
+            }
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isConnectingOutgoing = false
+                self.controlChannel = ctrlCh
+                self.interruptChannel = intrCh
+                self.isControlChannelOpen = true
+                self.isInterruptChannelOpen = true
+                self.connectedDeviceName = devName
+                self.connectedDeviceAddress = devAddr
+                self.logger.log(.hid, "Outgoing HID L2CAP 0x11 + 0x13 OPEN & READY with \(devName)!")
+                self.refreshPairedDevices()
+            }
         }
     }
 

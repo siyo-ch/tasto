@@ -170,18 +170,22 @@ struct ContentView: View {
                     }
                     .buttonStyle(.bordered)
                     .frame(maxWidth: .infinity)
-                } else if let iphone = primaryIPhone {
-                    Button("连接 \(iphone.name)") {
-                        hid.connectToPairedDevice(address: iphone.address)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .frame(maxWidth: .infinity)
                 } else {
-                    Button(hid.isServicePublished ? "等待 iPhone 在蓝牙中连接本 Mac…" : "启动 HID 服务") {
-                        hid.startService()
+                    Button("打开 Mac 蓝牙设置（去 iPhone 端配对）") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+                            NSWorkspace.shared.open(url)
+                        }
                     }
                     .buttonStyle(.borderedProminent)
                     .frame(maxWidth: .infinity)
+
+                    if let iphone = primaryIPhone {
+                        Button(hid.isConnectingOutgoing ? "连接中…" : "尝试回连") {
+                            hid.connectToPairedDevice(address: iphone.address)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(hid.isConnectingOutgoing)
+                    }
                 }
             }
         } else {

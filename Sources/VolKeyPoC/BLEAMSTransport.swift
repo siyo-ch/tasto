@@ -52,6 +52,7 @@ final class BLEAMSTransport: NSObject, ObservableObject {
     private var pendingCommandLabel: String?
     private var servicesAddedCount = 0
     private var expectedServicesToAdd = 0
+    private var wantAdvertisingWhenPoweredOn = false
 
     init(logger: LogStore) {
         self.logger = logger
@@ -74,8 +75,9 @@ final class BLEAMSTransport: NSObject, ObservableObject {
     // MARK: - BLE Peripheral Advertising (iPhone / Apple Watch connects here)
 
     func startAdvertising() {
+        wantAdvertisingWhenPoweredOn = true
         guard peripheralManager.state == .poweredOn else {
-            logger.log(.ams, "Cannot advertise: CBPeripheralManager state is \(peripheralStateText)")
+            logger.log(.ams, "Waiting for CBPeripheralManager poweredOn before advertising (current: \(peripheralStateText))...")
             return
         }
 
@@ -130,6 +132,7 @@ final class BLEAMSTransport: NSObject, ObservableObject {
     }
 
     func stopAdvertising() {
+        wantAdvertisingWhenPoweredOn = false
         if peripheralManager.isAdvertising {
             peripheralManager.stopAdvertising()
         }
@@ -350,6 +353,9 @@ extension BLEAMSTransport: CBPeripheralManagerDelegate {
             self.peripheralStateText = Self.stateDescription(state)
             self.updateAuthorizationText()
             self.logger.log(.ams, "CBPeripheralManager state -> \(self.peripheralStateText) (auth=\(self.authorizationText))")
+            if state == .poweredOn && self.wantAdvertisingWhenPoweredOn && !self.isAdvertising {
+                self.startAdvertising()
+            }
         }
     }
 
