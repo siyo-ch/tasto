@@ -7,475 +7,344 @@ struct ContentView: View {
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     @ObservedObject var logger: LogStore
 
-    @State private var selectedTab: Int = 0
+    @State private var showDebugDrawer = false
+
+    private var isConnected: Bool {
+        switch coordinator.activeRoute {
+        case .classicHID: return hid.isReadyToSend
+        case .bleAMS:     return ams.isReadyToSend
+        case .auto:       return hid.isReadyToSend || ams.isReadyToSend
+        }
+    }
+
+    private var statusText: String {
+        if ams.isReadyToSend {
+            return "已连接 \(ams.connectedPeerName ?? "iPhone")（BLE AMS）"
+        }
+        if hid.isReadyToSend {
+            return "已连接 \(hid.connectedDeviceName ?? "iPhone")（蓝牙 HID）"
+        }
+        if coordinator.activeRoute == .bleAMS {
+            return ams.isAdvertising ? "等待连接：在 iPhone / 手表蓝牙选 VolKey BLE" : "BLE 未启动"
+        }
+        return hid.isServicePublished ? "就绪：点击下方连接，或在 iPhone 蓝牙点本 Mac" : "蓝牙服务未启动"
+    }
+
+    private var primaryIPhone: PairedClassicDevice? {
+        hid.pairedDevices.first(where: { $0.name.localizedCaseInsensitiveContains("iphone") })
+            ?? hid.pairedDevices.first
+    }
 
     var body: some View {
-        VStack(spacing: 12) {
-            statusHeader
-            quickControlPanel
-            hotkeyPanel
-            transportTabsPanel
-            logPanel
-        }
-        .padding(14)
-        .frame(minWidth: 760, minHeight: 720)
-    }
-
-    // MARK: - Header Status Badges
-
-    private var statusHeader: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("VolKey Phase 0 — Bluetooth PoC")
-                    .font(.headline)
-                Text("Host: \(hid.hostName) (\(hid.hostAddress)) • macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            StatusPill(
-                title: "HID",
-                detail: hid.isReadyToSend ? (hid.connectedDeviceName ?? "Ready") : (hid.isServicePublished ? "SDP On" : "Off"),
-                color: hid.isReadyToSend ? .green : (hid.isServicePublished ? .orange : .gray)
-            )
-            StatusPill(
-                title: "AMS",
-                detail: ams.isReadyToSend ? (ams.connectedPeerName ?? "Ready") : (ams.isAdvertising ? "Adv" : "Idle"),
-                color: ams.isReadyToSend ? .green : (ams.isAdvertising ? .blue : .gray)
-            )
-            StatusPill(
-                title: "Keys",
-                detail: hotkeys.isTapRunning ? hotkeys.modifier.rawValue : "Off",
-                color: hotkeys.isTapRunning ? .purple : .gray
-            )
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-    }
-
-    // MARK: - Quick Remote Command Buttons
-
-    private var quickControlPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Remote Controls")
-                    .font(.subheadline.weight(.semibold))
-
-                Spacer()
-
-                Picker("Route", selection: $coordinator.activeRoute) {
-                    ForEach(ActiveTransportRoute.allCases) { route in
-                        Text(route.rawValue).tag(route)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 360)
-            }
-
-            HStack(spacing: 8) {
-                ForEach(MediaCommand.allCases) { cmd in
-                    Button {
-                        coordinator.send(cmd)
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: cmd.symbolName)
-                                .font(.system(size: 14, weight: .semibold))
-                            Text(shortButtonLabel(cmd))
-                                .font(.caption2)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 42)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(buttonTint(cmd))
-                }
-            }
-
-            HStack(spacing: 16) {
-                if let ms = hid.lastLatencyMs {
-                    Label(String(format: "HID Write: %.1f ms", ms), systemImage: "bolt.horizontal.fill")
-                        .font(.caption)
-                        .foregroundStyle(ms < 150 ? .green : .orange)
-                }
-                if let ms = ams.lastLatencyMs {
-                    Label(String(format: "AMS ACK: %.1f ms", ms), systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.caption)
-                        .foregroundStyle(ms < 150 ? .green : .orange)
-                }
-                if ams.isReadyToSend {
-                    HStack(spacing: 6) {
-                        Image(systemName: "music.note")
-                        Text("\(ams.mediaState.playerName) [\(ams.mediaState.playbackState)]: \(ams.mediaState.trackTitle) — \(ams.mediaState.trackArtist)")
-                            .lineLimit(1)
-                        if let vol = ams.mediaState.volume {
-                            Text(String(format: "• Vol %.0f%%", vol * 100))
-                                .fontWeight(.semibold)
-                                .foregroundStyle(.blue)
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-    }
-
-    // MARK: - Global Hotkey CGEventTap Panel
-
-    private var hotkeyPanel: some View {
-        HStack(spacing: 12) {
-            Toggle(isOn: $hotkeys.isEnabled) {
+        VStack(spacing: 16) {
+            // 1. Minimal status header
+            HStack(spacing: 10) {
+                Circle()
+                    .fill(isConnected ? Color.green : Color.orange)
+                    .frame(width: 10, height: 10)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Global Hotkey Intercept (CGEventTap)")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Hold modifier + Mac Volume/Media keys (swallows Sound Settings popup; normal Mac typing & volume stay untouched).")
+                    Text(isConnected ? "已连接" : "等待连接")
+                        .font(.headline)
+                    Text(statusText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer()
+                if let ms = ams.isReadyToSend ? ams.lastLatencyMs : hid.lastLatencyMs {
+                    Text(String(format: "%.0f ms", ms))
+                        .font(.caption.monospacedDigit())
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.green.opacity(0.15)))
+                        .foregroundStyle(.green)
                 }
             }
-            .toggleStyle(.switch)
 
-            Spacer()
-
-            Picker("Modifier", selection: $hotkeys.modifier) {
-                ForEach(HotkeyModifier.allCases) { m in
-                    Text(m.rawValue).tag(m)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 170)
-
-            if !hotkeys.isAccessibilityTrusted {
-                Button("Grant Accessibility") {
-                    hotkeys.requestAccessibilityPermission()
-                }
-                .buttonStyle(.bordered)
-                Button("Settings") {
-                    hotkeys.openAccessibilitySettings()
-                }
-                .buttonStyle(.bordered)
-            } else {
-                Label("AX Trusted", systemImage: "checkmark.shield.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-            }
-        }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
-    }
-
-    // MARK: - Transport Tabs (A: Classic HID, B: BLE AMS)
-
-    private var transportTabsPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker("Transport", selection: $selectedTab) {
-                Text("Transport A: Classic BT HID (iPhone / iPad)").tag(0)
-                Text("Transport B: BLE AMS (iPhone + Watch Exp)").tag(1)
+            // 2. Simple 2-mode switch: HID vs BLE AMS
+            Picker("模式", selection: $coordinator.simpleMode) {
+                Text("蓝牙 HID（推荐）").tag(SimpleTransportMode.hid)
+                Text("BLE AMS（含 Watch 实验）").tag(SimpleTransportMode.bleAMS)
             }
             .pickerStyle(.segmented)
+            .labelsHidden()
 
-            if selectedTab == 0 {
-                classicHIDTab
-            } else {
-                bleAMSTab
+            // 3. One-click primary connect / disconnect action
+            connectionActionRow
+
+            // 4. Big, clean media controls
+            HStack(spacing: 10) {
+                bigControlButton(.volumeDown, label: "音量 -")
+                bigControlButton(.volumeUp, label: "音量 +")
+                bigControlButton(.playPause, label: "播放/暂停")
+                bigControlButton(.mute, label: "静音")
+            }
+
+            // Live AMS Now Playing bar (only shown when AMS is connected)
+            if ams.isReadyToSend {
+                HStack(spacing: 6) {
+                    Image(systemName: "music.note")
+                        .foregroundStyle(.secondary)
+                    Text("\(ams.mediaState.trackTitle) · \(ams.mediaState.trackArtist)")
+                        .font(.caption)
+                        .lineLimit(1)
+                    Spacer()
+                    if let vol = ams.mediaState.volume {
+                        Text(String(format: "%.0f%%", vol * 100))
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.blue)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color(nsColor: .controlBackgroundColor)))
+            }
+
+            Divider()
+
+            // 5. Single toggle for global Option + Volume keys
+            HStack {
+                Toggle(isOn: Binding(
+                    get: { hotkeys.isEnabled },
+                    set: { newValue in
+                        if newValue && !hotkeys.isAccessibilityTrusted {
+                            hotkeys.requestAccessibilityPermission()
+                        }
+                        hotkeys.isEnabled = newValue
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("⌥ Option + 音量键 控制手机")
+                            .font(.subheadline.weight(.medium))
+                        Text(hotkeys.isAccessibilityTrusted
+                             ? "正常音量键仍控 Mac，不抢打字焦点"
+                             : "需在「隐私与安全性 → 辅助功能」勾选本应用")
+                            .font(.caption)
+                            .foregroundStyle(hotkeys.isAccessibilityTrusted ? Color.secondary : Color.orange)
+                    }
+                }
+                .toggleStyle(.switch)
+
+                if !hotkeys.isAccessibilityTrusted {
+                    Button("去授权") {
+                        hotkeys.requestAccessibilityPermission()
+                        hotkeys.openAccessibilitySettings()
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            // 6. Collapsible debug & logs drawer (keeps default UI dead-simple)
+            DisclosureGroup(isExpanded: $showDebugDrawer) {
+                debugDrawerContent
+                    .padding(.top, 8)
+            } label: {
+                HStack {
+                    Text("调试选项与日志")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !logger.entries.isEmpty {
+                        Button("复制日志") {
+                            logger.copyAllToPasteboard()
+                        }
+                        .controlSize(.mini)
+                    }
+                }
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+        .padding(16)
+        .frame(width: 400)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
-    private var classicHIDTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                Picker("HID Profile", selection: $hid.profileMode) {
-                    ForEach(HIDProfileMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .frame(maxWidth: 360)
+    // MARK: - Primary Connection Button
 
-                Button(hid.isServicePublished ? "Restart HID SDP" : "Start HID SDP") {
-                    hid.startService()
-                }
-                .buttonStyle(.borderedProminent)
-
-                if hid.isServicePublished {
-                    Button("Stop HID SDP") {
-                        hid.stopService()
-                    }
-                    .buttonStyle(.bordered)
-                }
-
-                Spacer()
-
-                if hid.isControlChannelOpen || hid.isInterruptChannelOpen {
-                    Button("Disconnect L2CAP") {
+    @ViewBuilder
+    private var connectionActionRow: some View {
+        if coordinator.simpleMode == .hid {
+            HStack(spacing: 8) {
+                if hid.isReadyToSend {
+                    Button("断开连接") {
                         hid.disconnectChannels()
                     }
                     .buttonStyle(.bordered)
-                }
-            }
-
-            Text(hid.profileMode.shortHint)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            HStack(spacing: 16) {
-                Label("SDP: \(hid.isServicePublished ? String(format: "0x%08X (PSM 0x%04X)", hid.serviceHandle, hid.publishedPSM) : "Stopped")", systemImage: "dot.radiowaves.left.and.right")
-                Label("Ctrl 0x11: \(hid.isControlChannelOpen ? "OPEN" : "closed")", systemImage: hid.isControlChannelOpen ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(hid.isControlChannelOpen ? .green : .secondary)
-                Label("Intr 0x13: \(hid.isInterruptChannelOpen ? "OPEN" : "closed")", systemImage: hid.isInterruptChannelOpen ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(hid.isInterruptChannelOpen ? .green : .secondary)
-                Spacer()
-                Button("Refresh Paired") {
-                    hid.refreshPairedDevices()
-                }
-                .controlSize(.small)
-            }
-            .font(.caption)
-
-            // Paired devices list for outgoing HID reconnect
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Paired Classic Bluetooth Devices (click Connect to test outgoing L2CAP 0x11/0x13, or connect from iPhone Settings -> Bluetooth):")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(hid.pairedDevices) { dev in
-                            HStack {
-                                Image(systemName: dev.isConnected ? "link.circle.fill" : "circle.dashed")
-                                    .foregroundStyle(dev.isConnected ? .green : .secondary)
-                                Text(dev.name)
-                                    .font(.callout)
-                                Text("[\(dev.address)]")
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Connect HID") {
-                                    hid.connectToPairedDevice(address: dev.address)
-                                }
-                                .controlSize(.small)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
-                        }
+                    .frame(maxWidth: .infinity)
+                } else if let iphone = primaryIPhone {
+                    Button("连接 \(iphone.name)") {
+                        hid.connectToPairedDevice(address: iphone.address)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                } else {
+                    Button(hid.isServicePublished ? "等待 iPhone 在蓝牙中连接本 Mac…" : "启动 HID 服务") {
+                        hid.startService()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(height: 110)
             }
-        }
-    }
-
-    private var bleAMSTab: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Button(ams.isAdvertising ? "Stop BLE Advertising" : "Start BLE Advertising") {
-                    if ams.isAdvertising {
-                        ams.stopAdvertising()
+        } else {
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    if ams.isReadyToSend {
+                        Button("断开 BLE") {
+                            ams.disconnect()
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
                     } else {
-                        ams.startAdvertising()
+                        Button(ams.isAdvertising ? "重新广播 BLE" : "开始 BLE 广播配对") {
+                            ams.startAdvertising()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .frame(maxWidth: .infinity)
+
+                        Button("探测已连设备") {
+                            ams.probeConnectedAMSPeers()
+                        }
+                        .buttonStyle(.bordered)
                     }
                 }
-                .buttonStyle(.borderedProminent)
 
-                Button("Probe Connected AMS") {
-                    ams.probeConnectedAMSPeers()
-                }
-                .buttonStyle(.bordered)
-
-                Button(ams.isScanning ? "Stop BLE Scan" : "Scan Nearby BLE") {
-                    ams.toggleScan()
-                }
-                .buttonStyle(.bordered)
-
-                if ams.isAMSReady {
-                    Button("Refresh Track/Vol") {
-                        ams.refreshAMSState()
+                Toggle("Apple Watch 模式（广播健康设备 0x180D）", isOn: $ams.enableWatchHeartRateExperiment)
+                    .font(.caption)
+                    .onChange(of: ams.enableWatchHeartRateExperiment) { _, _ in
+                        if ams.isAdvertising {
+                            ams.startAdvertising()
+                        }
                     }
-                    .buttonStyle(.bordered)
-                }
+            }
+        }
+    }
 
-                if ams.connectedPeerID != nil {
-                    Button("Disconnect") {
-                        ams.disconnect()
+    private func bigControlButton(_ cmd: MediaCommand, label: String) -> some View {
+        Button {
+            coordinator.send(cmd)
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: cmd.symbolName)
+                    .font(.system(size: 16, weight: .semibold))
+                Text(label)
+                    .font(.caption2)
+            }
+            .frame(maxWidth: .infinity, minHeight: 50)
+        }
+        .buttonStyle(.bordered)
+    }
+
+    // MARK: - Collapsed Debug Drawer
+
+    private var debugDrawerContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if coordinator.simpleMode == .hid {
+                HStack {
+                    Text("HID 配置:")
+                        .font(.caption)
+                    Picker("", selection: $hid.profileMode) {
+                        ForEach(HIDProfileMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
                     }
-                    .buttonStyle(.bordered)
+                    .labelsHidden()
+                    .onChange(of: hid.profileMode) { _, _ in
+                        hid.startService()
+                    }
                 }
 
-                Spacer()
-            }
-
-            Toggle(isOn: $ams.enableWatchHeartRateExperiment) {
-                Text("Apple Watch Experimental Mode: Advertise Heart Rate (0x180D) so Watch Settings -> Bluetooth -> Health Devices can discover & test AMS")
-                    .font(.caption)
-            }
-            .onChange(of: ams.enableWatchHeartRateExperiment) { _, _ in
-                if ams.isAdvertising {
-                    ams.startAdvertising()
+                HStack(spacing: 8) {
+                    Button("上一曲") { coordinator.send(.previousTrack) }
+                    Button("下一曲") { coordinator.send(.nextTrack) }
+                    Button("键盘切换(Eject)") { coordinator.send(.ejectKeyboardToggle) }
+                    Spacer()
+                    Button("刷新设备") { hid.refreshPairedDevices() }
                 }
-            }
+                .controlSize(.small)
 
-            HStack(spacing: 16) {
-                Text("Central: \(ams.centralStateText)")
-                Text("Peripheral: \(ams.peripheralStateText)")
-                Text("BT Auth: \(ams.authorizationText)")
-                Text("AMS Ready: \(ams.isAMSReady ? "YES" : "No")")
-                    .foregroundStyle(ams.isAMSReady ? .green : .secondary)
-                Spacer()
-            }
-            .font(.caption)
-
-            if !ams.mediaState.supportedCommands.isEmpty {
-                Text("AMS Supported Commands: \(ams.mediaState.supportedCommands.joined(separator: ", "))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Discovered Nearby BLE Peers (click Connect to inspect GATT services & AMS):")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                ScrollView {
-                    LazyVStack(spacing: 4) {
-                        if ams.discoveredPeers.isEmpty {
-                            Text("No scanned peers yet. Click 'Start BLE Advertising' (then pair from iPhone/Watch) or click 'Scan Nearby BLE'.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(6)
-                        } else {
-                            ForEach(ams.discoveredPeers) { peer in
-                                HStack {
-                                    Text(peer.name)
-                                        .font(.callout)
-                                    Text("RSSI \(peer.rssi)")
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                    if !peer.advertisedServices.isEmpty {
-                                        Text(peer.advertisedServices.joined(separator: ","))
-                                            .font(.caption2.monospaced())
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Button("Connect") {
-                                        ams.connectToPeer(id: peer.identifier)
-                                    }
-                                    .controlSize(.small)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
+                if !hid.pairedDevices.isEmpty {
+                    Menu("选择其他已配对设备连接…") {
+                        ForEach(hid.pairedDevices) { dev in
+                            Button("\(dev.name) [\(dev.address)]") {
+                                hid.connectToPairedDevice(address: dev.address)
                             }
                         }
                     }
+                    .controlSize(.small)
                 }
-                .frame(height: 110)
-            }
-        }
-    }
-
-    // MARK: - Connection & Protocol Log
-
-    private var logPanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Live Protocol & Connection Log (\(logger.entries.count))")
-                    .font(.subheadline.weight(.semibold))
-                Spacer()
-                Button("Copy Logs") {
-                    logger.copyAllToPasteboard()
+            } else {
+                HStack(spacing: 8) {
+                    Button(ams.isScanning ? "停止扫描" : "扫描附近 BLE") {
+                        ams.toggleScan()
+                    }
+                    if ams.isAMSReady {
+                        Button("刷新音量/曲目") { ams.refreshAMSState() }
+                    }
+                    Spacer()
                 }
                 .controlSize(.small)
-                Button("Clear") {
-                    logger.clear()
-                }
-                .controlSize(.small)
-            }
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(logger.entries) { entry in
-                            Text(entry.formattedLine)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(logColor(entry.category))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id(entry.id)
+                if !ams.discoveredPeers.isEmpty {
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(ams.discoveredPeers.prefix(8)) { peer in
+                                HStack {
+                                    Text(peer.name).font(.caption)
+                                    Text("\(peer.rssi)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("连接") { ams.connectToPeer(id: peer.identifier) }
+                                        .controlSize(.mini)
+                                }
+                            }
                         }
                     }
-                    .padding(8)
+                    .frame(height: 80)
                 }
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                .onChange(of: logger.entries.count) { _, _ in
-                    if let last = logger.entries.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
+            }
+
+            HStack {
+                Text("快捷键修饰键:")
+                    .font(.caption)
+                Picker("", selection: $hotkeys.modifier) {
+                    ForEach(HotkeyModifier.allCases) { m in
+                        Text(m.rawValue).tag(m)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+            }
+
+            // Compact scrollable log box
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("日志 (\(logger.entries.count))")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("清空") { logger.clear() }
+                        .controlSize(.mini)
+                }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(logger.entries) { entry in
+                                Text(entry.formattedLine)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id(entry.id)
+                            }
+                        }
+                        .padding(6)
+                    }
+                    .frame(height: 150)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+                    .onChange(of: logger.entries.count) { _, _ in
+                        if let last = logger.entries.last {
+                            proxy.scrollTo(last.id, anchor: .bottom)
+                        }
                     }
                 }
             }
         }
-        .frame(maxHeight: .infinity)
-    }
-
-    // MARK: - Formatting Helpers
-
-    private func shortButtonLabel(_ cmd: MediaCommand) -> String {
-        switch cmd {
-        case .volumeUp:            return "Vol +"
-        case .volumeDown:          return "Vol -"
-        case .mute:                return "Mute"
-        case .playPause:           return "Play/Pause"
-        case .nextTrack:           return "Next"
-        case .previousTrack:       return "Prev"
-        case .stop:                return "Stop"
-        case .ejectKeyboardToggle: return "Eject/KB"
-        }
-    }
-
-    private func buttonTint(_ cmd: MediaCommand) -> Color {
-        switch cmd {
-        case .volumeUp, .volumeDown: return .accentColor
-        case .playPause:             return .indigo
-        case .mute:                  return .orange
-        case .ejectKeyboardToggle:   return .gray
-        default:                     return .secondary
-        }
-    }
-
-    private func logColor(_ cat: LogCategory) -> Color {
-        switch cat {
-        case .system: return .primary
-        case .hid:    return .blue
-        case .ams:    return .teal
-        case .hotkey: return .purple
-        }
-    }
-}
-
-private struct StatusPill: View {
-    let title: String
-    let detail: String
-    let color: Color
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-            Text("\(title): \(detail)")
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(color.opacity(0.14)))
     }
 }

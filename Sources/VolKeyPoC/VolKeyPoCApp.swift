@@ -1,6 +1,12 @@
 import SwiftUI
 import AppKit
 
+enum SimpleTransportMode: String, CaseIterable, Identifiable {
+    case hid
+    case bleAMS
+    var id: String { rawValue }
+}
+
 @MainActor
 final class PoCCoordinator: ObservableObject {
     let logger: LogStore
@@ -12,15 +18,33 @@ final class PoCCoordinator: ObservableObject {
         }
     }()
 
-    @Published var activeRoute: ActiveTransportRoute = .auto
+    @Published var activeRoute: ActiveTransportRoute = .classicHID
+    @Published var simpleMode: SimpleTransportMode = .hid {
+        didSet {
+            switch simpleMode {
+            case .hid:
+                activeRoute = .classicHID
+                ams.stopAdvertising()
+                if !hid.isServicePublished {
+                    hid.startService()
+                }
+            case .bleAMS:
+                activeRoute = .bleAMS
+                hid.stopService()
+                ams.startAdvertising()
+                ams.probeConnectedAMSPeers()
+            }
+        }
+    }
 
     init() {
         let logStore = LogStore()
         self.logger = logStore
         self.hid = ClassicHIDTransport(logger: logStore)
         self.ams = BLEAMSTransport(logger: logStore)
-        logStore.log(.system, "VolKey Phase 0 PoC initialized (unsandboxed local build).")
-        logStore.log(.system, "Recommended order: 1) Start HID SDP (Pure Consumer 0x0C) -> pair iPhone; 2) Or try BLE AMS Advertising -> pair iPhone/Watch.")
+        logStore.log(.system, "VolKey PoC started (auto-starting Classic HID Pure Consumer 0x0C).")
+        // Auto-start Classic HID SDP immediately so the user doesn't have to click extra setup buttons
+        self.hid.startService()
     }
 
     func send(_ command: MediaCommand) {
@@ -37,7 +61,7 @@ final class PoCCoordinator: ObservableObject {
             } else if ams.isReadyToSend {
                 ams.send(command)
             } else {
-                logger.log(.system, "No transport connected yet for '\(command.rawValue)'. Connect via Classic BT HID (Tab A) or BLE AMS (Tab B) first.")
+                logger.log(.system, "Not connected yet for '\(command.rawValue)'.")
             }
         }
     }
@@ -47,7 +71,7 @@ final class PoCCoordinator: ObservableObject {
         hid.stopService()
         ams.stopAdvertising()
         ams.disconnect()
-        logger.log(.system, "Clean shutdown complete (SDP record removed, L2CAP/BLE closed, CGEventTap stopped).")
+        logger.log(.system, "Clean shutdown complete.")
     }
 }
 
@@ -72,7 +96,7 @@ struct VolKeyPoCApp: App {
     @StateObject private var coordinator = PoCCoordinator()
 
     var body: some Scene {
-        WindowGroup("VolKey Phase 0 PoC", id: "main") {
+        WindowGroup("VolKey PoC", id: "main") {
             ContentView(
                 coordinator: coordinator,
                 hid: coordinator.hid,
@@ -85,32 +109,21 @@ struct VolKeyPoCApp: App {
                 _ = coordinator.hotkeys
             }
         }
-        .defaultSize(width: 820, height: 760)
+        .windowResizability(.contentSize)
 
         MenuBarExtra("VolKey PoC", systemImage: "speaker.wave.2.fill") {
-            Button("Volume Up") { coordinator.send(.volumeUp) }
-            Button("Volume Down") { coordinator.send(.volumeDown) }
-            Button("Play / Pause") { coordinator.send(.playPause) }
-            Button("Mute (HID)") { coordinator.send(.mute) }
+            Button("音量 +") { coordinator.send(.volumeUp) }
+            Button("音量 -") { coordinator.send(.volumeDown) }
+            Button("播放 / 暂停") { coordinator.send(.playPause) }
+            Button("静音") { coordinator.send(.mute) }
             Divider()
-            Button(coordinator.hid.isServicePublished ? "Stop HID SDP" : "Start HID SDP") {
-                if coordinator.hid.isServicePublished {
-                    coordinator.hid.stopService()
-                } else {
-                    coordinator.hid.startService()
-                }
-            }
-            Button(coordinator.hotkeys.isTapRunning ? "Stop Hotkeys" : "Start Hotkeys") {
-                coordinator.hotkeys.isEnabled.toggle()
-            }
-            Divider()
-            Button("Show PoC Window") {
+            Button("打开窗口") {
                 NSApp.activate(ignoringOtherApps: true)
                 for win in NSApp.windows {
                     win.makeKeyAndOrderFront(nil)
                 }
             }
-            Button("Quit VolKey PoC") {
+            Button("退出") {
                 coordinator.shutdown()
                 NSApp.terminate(nil)
             }
