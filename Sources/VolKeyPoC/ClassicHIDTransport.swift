@@ -17,20 +17,24 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     @Published private(set) var isControlChannelOpen = false
     @Published private(set) var isInterruptChannelOpen = false
     @Published private(set) var isConnectingOutgoing = false
+    @Published private(set) var connectionFailed = false
     @Published private(set) var lastLatencyMs: Double?
 
     @Published var profileMode: HIDProfileMode = .pureConsumerRemote
 
     var isReadyToSend: Bool {
-        isInterruptChannelOpen && interruptChannel != nil
+        isControlChannelOpen && isInterruptChannelOpen && interruptChannel != nil
     }
 
     private let logger: LogStore
     private var sdpRecord: IOBluetoothSDPServiceRecord?
     private var incomingControlNotification: IOBluetoothUserNotification?
     private var incomingInterruptNotification: IOBluetoothUserNotification?
-    private var incomingAnyL2CAPNotification: IOBluetoothUserNotification?
-    private var aclConnectNotification: IOBluetoothUserNotification?
+    private var discovering = false
+    private var connectionTimeout: DispatchWorkItem?
+    private var pendingACL: ACLRequest?
+    private static let control = BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl)
+    private static let interrupt = BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt)
     private var codRefreshTimer: Timer?
     private var originalClassOfDevice: UInt32 = 0
 
@@ -39,8 +43,6 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     private var targetDeviceForOutgoing: IOBluetoothDevice?
     private var currentHIDProtocol: UInt8 = 0x01 // 0x00 = Boot, 0x01 = Report
 
-    private var writeTimestamps: [Int: CFAbsoluteTime] = [:]
-    private var nextWriteToken: Int = 1
     private var pendingReleaseWorkItem: DispatchWorkItem?
     private let writeQueue = DispatchQueue(label: "com.volkey.hid.write", qos: .userInteractive)
 
@@ -69,17 +71,15 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     }
 
     func refreshPairedDevices() {
-        let raw = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
-        pairedDevices = raw.map { dev in
-            PairedClassicDevice(
-                address: dev.addressString ?? "unknown",
-                name: dev.name ?? "(Unnamed Device)",
-                isConnected: dev.isConnected(),
-                isPaired: dev.isPaired()
-            )
-        }.sorted { lhs, rhs in
-            if lhs.isConnected != rhs.isConnected { return lhs.isConnected }
-            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        guard !discovering else { return }
+        discovering = true
+        Task {
+            defer { discovering = false }
+            do {
+                pairedDevices = try await Task.detached { try VolKeyEntry.pairedDevices() }.value
+            } catch {
+                logger.log(.hid, "Paired device discovery failed: \(error)")
+            }
         }
     }
 
@@ -105,7 +105,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         let sdpDict = buildHIDServiceDictionary(profile: profileMode)
         guard let record = IOBluetoothSDPServiceRecord.publishedServiceRecord(with: sdpDict) else {
             logger.log(.hid, "ERROR: IOBluetoothSDPServiceRecord.publishedServiceRecord(with:) returned nil!")
-            cleanupNotificationsAndTimers()
+            stopService()
             return
         }
 
@@ -119,33 +119,24 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         self.publishedPSM = psm
         self.isServicePublished = true
 
-        // 3. Register L2CAP channel open notifications AFTER SDP publish (on active main RunLoop),
-        // using BOTH unfiltered listener and explicit PSM 0x11/0x13 DirectionAny listeners!
-        incomingAnyL2CAPNotification = IOBluetoothL2CAPChannel.register(
-            forChannelOpenNotifications: self,
-            selector: #selector(handleIncomingL2CAPChannel(_:channel:))
-        )
+        // Restrict incoming claims to HID. A wildcard also matches our outgoing channels.
         incomingControlNotification = IOBluetoothL2CAPChannel.register(
             forChannelOpenNotifications: self,
             selector: #selector(handleIncomingL2CAPChannel(_:channel:)),
-            withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl),
-            direction: kIOBluetoothUserNotificationChannelDirectionAny
+            withPSM: Self.control,
+            direction: kIOBluetoothUserNotificationChannelDirectionIncoming
         )
         incomingInterruptNotification = IOBluetoothL2CAPChannel.register(
             forChannelOpenNotifications: self,
             selector: #selector(handleIncomingL2CAPChannel(_:channel:)),
-            withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt),
-            direction: kIOBluetoothUserNotificationChannelDirectionAny
+            withPSM: Self.interrupt,
+            direction: kIOBluetoothUserNotificationChannelDirectionIncoming
         )
-        aclConnectNotification = IOBluetoothDevice.register(
-            forConnectNotifications: self,
-            selector: #selector(handleACLDeviceConnected(_:device:))
-        )
-
-        logger.log(
-            .hid,
-            "L2CAP listeners registered AFTER SDP — Any: \(incomingAnyL2CAPNotification != nil ? "OK" : "FAIL"), 0x11: \(incomingControlNotification != nil ? "OK" : "FAIL"), 0x13: \(incomingInterruptNotification != nil ? "OK" : "FAIL")"
-        )
+        guard incomingControlNotification != nil, incomingInterruptNotification != nil else {
+            logger.log(.hid, "Could not register both HID listeners.")
+            stopService()
+            return
+        }
 
         let descHex = profileMode.reportDescriptor.map { String(format: "%02X", $0) }.joined(separator: " ")
         logger.log(
@@ -177,14 +168,10 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     private func cleanupNotificationsAndTimers() {
         codRefreshTimer?.invalidate()
         codRefreshTimer = nil
-        incomingAnyL2CAPNotification?.unregister()
-        incomingAnyL2CAPNotification = nil
         incomingControlNotification?.unregister()
         incomingControlNotification = nil
         incomingInterruptNotification?.unregister()
         incomingInterruptNotification = nil
-        aclConnectNotification?.unregister()
-        aclConnectNotification = nil
     }
 
     private func applyClassOfDevice(_ cod: UInt32) {
@@ -194,61 +181,144 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         logger.log(.hid, String(format: "setClassOfDevice(0x%06X, 90s) -> IOReturn=%d", cod, ret))
     }
 
-    // MARK: - Outgoing Baseband Wake (Safe: NEVER calls openL2CAPChannelSync/Async on PSM 17!)
+    // MARK: - Classic HID session
+
+    // A separate target per request prevents a delayed completion from starting
+    // another channel pair after a timeout or a switch to BLE.
+    @MainActor private final class ACLRequest: NSObject {
+        weak var owner: ClassicHIDTransport?
+
+        @objc nonisolated func connectionComplete(_ device: IOBluetoothDevice?, status: IOReturn) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let owner = self.owner, owner.pendingACL === self else { return }
+                owner.pendingACL = nil
+                guard status == kIOReturnSuccess, let device,
+                      device === owner.targetDeviceForOutgoing else {
+                    owner.failConnection("ACL failed (\(status))")
+                    return
+                }
+                owner.openChannel(ClassicHIDTransport.control, device: device)
+            }
+        }
+    }
 
     func connectToPairedDevice(address: String) {
-        // NOTE: On macOS 27, calling IOBluetoothDevice.openL2CAPChannelSync/Async(PSM: 17)
-        // when the remote device (iPhone) does not advertise PSM 17 triggers an internal
-        // 3-second infinite retry loop on the main thread inside IOBluetooth.framework,
-        // freezing the entire app UI. Therefore outgoing L2CAP PSM 17 is intentionally disabled.
-        logger.log(.hid, "Outgoing L2CAP PSM 17 disabled on macOS 27 (IOBluetooth framework deadlock bug). Please tap this Mac in iPhone Settings -> Bluetooth to connect.")
+        guard !isConnectingOutgoing, !isReadyToSend else { return }
+        if !isServicePublished { startService() }
+        guard isServicePublished, let device = IOBluetoothDevice(addressString: address),
+              device.isPaired() else {
+            logger.log(.hid, "Select a paired device before connecting.")
+            return
+        }
+        disconnectChannels()
+        targetDeviceForOutgoing = device
+        isConnectingOutgoing = true
+        scheduleTimeout()
+        let request = ACLRequest()
+        request.owner = self
+        pendingACL = request
+        logger.log(.hid, "Opening Classic ACL for \(device.name ?? address)")
+        let result = device.openConnection(request, withPageTimeout: 0x1000, authenticationRequired: false)
+        if result != kIOReturnSuccess { failConnection("ACL request failed (\(result))") }
+    }
+
+    private func openChannel(_ psm: BluetoothL2CAPPSM, device: IOBluetoothDevice) {
+        // Opening L2CAP while the framework sees no ACL can recursively trigger
+        // its synchronous baseband retry path. Never call it in that state.
+        guard device.isConnected() else {
+            failConnection("Classic ACL unavailable before PSM \(psm)")
+            return
+        }
+        var channel: IOBluetoothL2CAPChannel?
+        let ret = device.openL2CAPChannelAsync(&channel, withPSM: psm, delegate: self)
+        guard ret == kIOReturnSuccess, let channel else {
+            failConnection("PSM \(psm) request failed (\(ret))")
+            return
+        }
+        attach(channel)
+    }
+
+    private func attach(_ channel: IOBluetoothL2CAPChannel) {
+        if channel.psm == Self.control { controlChannel = channel }
+        else { interruptChannel = channel }
+        // macOS 27 may return a different channel from the one initially
+        // configured with the async open's delegate.
+        let ret = channel.setDelegate(self)
+        guard ret == kIOReturnSuccess else {
+            failConnection("PSM \(channel.psm) delegate failed (\(ret))")
+            return
+        }
+        logger.log(.hid, "Attached PSM \(channel.psm) incoming=\(channel.isIncoming())")
+    }
+
+    private func scheduleTimeout() {
+        connectionTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            self?.failConnection("HID connection timed out")
+        }
+        connectionTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: timeout)
+    }
+
+    private func failConnection(_ reason: String) {
+        logger.log(.hid, reason)
+        disconnectChannels()
+        connectionFailed = true
     }
 
     func disconnectChannels() {
+        connectionTimeout?.cancel()
+        connectionTimeout = nil
+        pendingACL = nil
         pendingReleaseWorkItem?.cancel()
         pendingReleaseWorkItem = nil
-
-        if let ch = interruptChannel {
-            _ = ch.close()
-            interruptChannel = nil
-        }
-        if let ch = controlChannel {
-            _ = ch.close()
-            controlChannel = nil
-        }
+        let channels = [interruptChannel, controlChannel].compactMap { $0 }
+        interruptChannel = nil
+        controlChannel = nil
         targetDeviceForOutgoing = nil
+        isConnectingOutgoing = false
+        connectionFailed = false
         isControlChannelOpen = false
         isInterruptChannelOpen = false
         connectedDeviceName = nil
         connectedDeviceAddress = nil
+        currentHIDProtocol = 1
+        lastLatencyMs = nil
+        for channel in channels {
+            _ = channel.setDelegate(nil)
+            _ = channel.close()
+        }
     }
 
     // MARK: - Send HID Consumer Control Command
 
     func send(_ command: MediaCommand) {
-        guard let interrupt = interruptChannel, isInterruptChannelOpen else {
+        guard let interrupt = interruptChannel, isReadyToSend else {
             logger.log(.hid, "Cannot send \(command.rawValue): HID Interrupt channel (PSM 0x13) is not open.")
             return
         }
 
-        pendingReleaseWorkItem?.cancel()
+        if let pendingReleaseWorkItem {
+            pendingReleaseWorkItem.cancel()
+            writeReport([0xA1, 0x01, 0x00], on: interrupt, label: "RELEASE before repeat")
+        }
 
         // HIDP DATA (0xA0) | INPUT (0x01) = 0xA1, Report ID = 0x01, Consumer bitmask
         let pressPacket: [UInt8] = [0xA1, 0x01, command.consumerBitmask]
-        let sentOK = writeReport(pressPacket, on: interrupt, label: "PRESS \(command.rawValue)")
-        guard sentOK else { return }
+        writeReport(pressPacket, on: interrupt, label: "PRESS \(command.rawValue)")
 
         // Release all consumer buttons after 35ms (clean single step on iOS)
         let releaseItem = DispatchWorkItem { [weak self] in
             guard let self, let ch = self.interruptChannel, self.isInterruptChannelOpen else { return }
+            self.pendingReleaseWorkItem = nil
             let releasePacket: [UInt8] = [0xA1, 0x01, 0x00]
-            _ = self.writeReport(releasePacket, on: ch, label: "RELEASE \(command.rawValue)")
+            self.writeReport(releasePacket, on: ch, label: "RELEASE \(command.rawValue)")
         }
         pendingReleaseWorkItem = releaseItem
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: releaseItem)
     }
 
-    private func writeReport(_ bytes: [UInt8], on channel: IOBluetoothL2CAPChannel, label: String) -> Bool {
+    private func writeReport(_ bytes: [UInt8], on channel: IOBluetoothL2CAPChannel, label: String) {
         let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
         let psm = channel.psm
         logger.log(.hid, "TX PSM 0x\(String(format: "%02X", psm)) [\(label)]: \(hex)")
@@ -262,65 +332,33 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             }
             let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, channel === self.controlChannel || channel === self.interruptChannel else { return }
                 self.lastLatencyMs = ms
                 if ret == kIOReturnSuccess {
                     self.logger.log(.hid, String(format: "Write OK PSM 0x%02X [%@] (%.1f ms)", psm, label, ms))
                 } else {
-                    self.logger.log(.hid, String(format: "Write FAILED [%@] (%@): IOReturn=%d (0x%08X) (%.1f ms)", label, hex, ret, UInt32(bitPattern: ret), ms))
+                    self.failConnection(String(format: "Write FAILED [%@] (%@): IOReturn=%d (0x%08X) (%.1f ms)", label, hex, ret, UInt32(bitPattern: ret), ms))
                 }
             }
-        }
-        return true
-    }
-
-    // MARK: - Objective-C Callbacks (Incoming Connections — invoked on IOBluetooth background XPC queue!)
-
-    @objc nonisolated func handleACLDeviceConnected(_ notification: IOBluetoothUserNotification?, device: IOBluetoothDevice?) {
-        let name = device?.name ?? "(Unnamed)"
-        let addr = device?.addressString ?? "?"
-        let paired = device?.isPaired() ?? false
-        DispatchQueue.main.async { [weak self] in
-            self?.logger.log(.hid, "Baseband ACL connected: \(name) [\(addr)] paired=\(paired)")
         }
     }
 
     @objc nonisolated func handleIncomingL2CAPChannel(_ notification: IOBluetoothUserNotification?, channel: IOBluetoothL2CAPChannel?) {
-        guard let channel else { return }
-        let psm = channel.psm
-        let objID = channel.objectID
-        let devName = channel.device?.name ?? "(Unknown)"
-        let devAddr = channel.device?.addressString ?? "?"
-        let incoming = channel.isIncoming()
-
-        // CRITICAL: Register delegate immediately so L2CAP configuration completes!
-        let delRet = channel.setDelegate(self)
-
+        guard let channel, let notification else { return }
+        logger.logAsync(.hid, "Incoming L2CAP notification PSM \(channel.psm)")
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            // Deduplicate if both Any-PSM and specific-PSM listeners fire for the same channel
-            if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl),
-               self.controlChannel?.objectID == objID && self.isControlChannelOpen {
-                return
-            }
-            if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt),
-               self.interruptChannel?.objectID == objID && self.isInterruptChannelOpen {
-                return
-            }
-
-            self.logger.log(.hid, String(format: "L2CAP channel opened! PSM=0x%04X objID=%llu from %@ [%@] incoming=%@ setDelegate=%d", psm, objID, devName, devAddr, incoming ? "YES" : "NO", delRet))
-
-            self.connectedDeviceName = devName
-            self.connectedDeviceAddress = devAddr
-
-            if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl) {
-                self.controlChannel = channel
-                self.isControlChannelOpen = true
-            } else if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt) {
-                self.interruptChannel = channel
-                self.isInterruptChannelOpen = true
-                self.logger.log(.hid, "HID Interrupt channel (0x13) READY! Green light ON — send Volume/Media now.")
-            }
+            guard let self, self.isServicePublished, channel.isIncoming(),
+                  let device = channel.device, device.isPaired() else { return }
+            let control = channel.psm == Self.control
+            guard notification === (control ? self.incomingControlNotification : self.incomingInterruptNotification),
+                  (control ? self.controlChannel : self.interruptChannel) == nil,
+                  self.targetDeviceForOutgoing == nil,
+                  let address = device.addressString,
+                  self.connectedDeviceAddress == nil || self.connectedDeviceAddress == address else { return }
+            self.connectionFailed = false
+            self.connectedDeviceAddress = address
+            self.scheduleTimeout()
+            self.attach(channel)
         }
     }
 
@@ -396,103 +434,54 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
 extension ClassicHIDTransport: IOBluetoothL2CAPChannelDelegate {
     nonisolated func l2capChannelOpenComplete(_ l2capChannel: IOBluetoothL2CAPChannel!, status error: IOReturn) {
-        let psm = l2capChannel.psm
-        let devName = l2capChannel.device?.name ?? "(Unknown)"
-        let devAddr = l2capChannel.device?.addressString ?? "?"
-
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if error != kIOReturnSuccess {
-                self.logger.log(
-                    .hid,
-                    String(
-                        format: "l2capChannelOpenComplete FAILED PSM=0x%04X (%@): IOReturn=%d (0x%08X). Tip: If iPhone was paired before starting VolKey, Forget this Mac on iPhone and re-pair.",
-                        psm, devName, error, UInt32(bitPattern: error)
-                    )
-                )
-                if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl) {
-                    self.controlChannel = nil
-                    self.isControlChannelOpen = false
-                } else if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt) {
-                    self.interruptChannel = nil
-                    self.isInterruptChannelOpen = false
-                }
+        guard let channel = l2capChannel else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, channel === self.controlChannel || channel === self.interruptChannel else { return }
+            guard error == kIOReturnSuccess, let device = channel.device else {
+                self.failConnection("PSM \(channel.psm) open failed (\(error))")
                 return
             }
-
-            self.connectedDeviceName = devName
-            self.connectedDeviceAddress = devAddr
-            self.logger.log(.hid, String(format: "l2capChannelOpenComplete OK! PSM=0x%04X (%@ [%@]) outMTU=%d", psm, devName, devAddr, l2capChannel.outgoingMTU))
-
-            if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl) {
-                self.controlChannel = l2capChannel
+            self.connectedDeviceName = device.name
+            self.connectedDeviceAddress = device.addressString
+            self.logger.log(.hid, "Open PSM \(channel.psm) MTU=\(channel.outgoingMTU)")
+            if channel === self.controlChannel {
                 self.isControlChannelOpen = true
-                // If this was an outgoing connect and Interrupt isn't open yet, open PSM 0x0013 next!
-                if let dev = self.targetDeviceForOutgoing, !self.isInterruptChannelOpen {
-                    self.logger.log(.hid, "Control channel (0x11) open; now opening Interrupt channel (0x13)...")
-                    var intCh: IOBluetoothL2CAPChannel?
-                    let ret = dev.openL2CAPChannelAsync(&intCh, withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt), delegate: self)
-                    if ret == kIOReturnSuccess, let intCh {
-                        self.interruptChannel = intCh
-                    } else {
-                        self.logger.log(.hid, String(format: "openL2CAPChannelAsync(0x0013) failed: IOReturn=%d (0x%08X)", ret, UInt32(bitPattern: ret)))
-                    }
+                if let target = self.targetDeviceForOutgoing, self.interruptChannel == nil {
+                    self.openChannel(Self.interrupt, device: target)
                 }
-            } else if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt) {
-                self.interruptChannel = l2capChannel
+            } else {
                 self.isInterruptChannelOpen = true
-                self.targetDeviceForOutgoing = nil
-                self.logger.log(.hid, "HID Interrupt channel (0x13) OPEN & READY!")
+            }
+            if self.isReadyToSend {
+                self.connectionTimeout?.cancel()
+                self.connectionTimeout = nil
+                self.isConnectingOutgoing = false
+                self.logger.log(.hid, "HID ready: both channels open")
             }
         }
     }
 
     nonisolated func l2capChannelClosed(_ l2capChannel: IOBluetoothL2CAPChannel!) {
-        let psm = l2capChannel.psm
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            self.logger.log(.hid, String(format: "L2CAP channel CLOSED: PSM=0x%04X", psm))
-            if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl) {
-                self.controlChannel = nil
-                self.isControlChannelOpen = false
-            } else if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt) {
-                self.interruptChannel = nil
-                self.isInterruptChannelOpen = false
-            }
-            if !self.isControlChannelOpen && !self.isInterruptChannelOpen {
-                self.connectedDeviceName = nil
-                self.connectedDeviceAddress = nil
-            }
+        guard let channel = l2capChannel else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, channel === self.controlChannel || channel === self.interruptChannel else { return }
+            if channel === self.controlChannel { self.controlChannel = nil }
+            else { self.interruptChannel = nil }
+            self.logger.log(.hid, "Closed PSM \(channel.psm)")
+            self.disconnectChannels()
         }
     }
 
     nonisolated func l2capChannelData(_ l2capChannel: IOBluetoothL2CAPChannel!, data dataPointer: UnsafeMutableRawPointer!, length dataLength: Int) {
+        guard let l2capChannel, let dataPointer, dataLength > 0 else { return }
         let psm = l2capChannel.psm
         let bytes = Array(UnsafeBufferPointer(start: dataPointer.assumingMemoryBound(to: UInt8.self), count: dataLength))
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, l2capChannel === self.controlChannel || l2capChannel === self.interruptChannel else { return }
             let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
             self.logger.log(.hid, String(format: "RX PSM 0x%02X (%dB): %@", psm, bytes.count, hex))
             guard psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl), let header = bytes.first else { return }
             self.handleHIDControlPacket(header: header, bytes: bytes, channel: l2capChannel)
-        }
-    }
-
-    nonisolated func l2capChannelWriteComplete(_ l2capChannel: IOBluetoothL2CAPChannel!, refcon: UnsafeMutableRawPointer!, status error: IOReturn) {
-        let psm = l2capChannel.psm
-        let token = Int(bitPattern: refcon)
-        let now = CFAbsoluteTimeGetCurrent()
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if let start = self.writeTimestamps.removeValue(forKey: token) {
-                let ms = (now - start) * 1000.0
-                self.lastLatencyMs = ms
-                if error == kIOReturnSuccess {
-                    self.logger.log(.hid, String(format: "Write ACK PSM 0x%02X OK (%.1f ms)", psm, ms))
-                } else {
-                    self.logger.log(.hid, String(format: "Write ACK PSM 0x%02X ERROR=%d (0x%08X) (%.1f ms)", psm, error, UInt32(bitPattern: error), ms))
-                }
-            }
         }
     }
 
@@ -516,22 +505,22 @@ extension ClassicHIDTransport: IOBluetoothL2CAPChannelDelegate {
             }
         case 0x40: // GET_REPORT
             // Return idle Consumer Control Input report (Report ID 1, value 0)
-            _ = writeReport([0xA1, 0x01, 0x00], on: channel, label: "GET_REPORT_RESP")
+            writeReport([0xA1, 0x01, 0x00], on: channel, label: "GET_REPORT_RESP")
         case 0x50: // SET_REPORT
-            _ = writeReport([0x00], on: channel, label: "SET_REPORT_ACK")
+            writeReport([0x00], on: channel, label: "SET_REPORT_ACK")
         case 0x60: // GET_PROTOCOL
-            _ = writeReport([0xA0, currentHIDProtocol], on: channel, label: "GET_PROTOCOL_RESP")
+            writeReport([0xA0, currentHIDProtocol], on: channel, label: "GET_PROTOCOL_RESP")
         case 0x70: // SET_PROTOCOL
             currentHIDProtocol = param & 0x01
             logger.log(.hid, "SET_PROTOCOL -> \(currentHIDProtocol == 1 ? "Report" : "Boot")")
-            _ = writeReport([0x00], on: channel, label: "SET_PROTOCOL_ACK")
+            writeReport([0x00], on: channel, label: "SET_PROTOCOL_ACK")
         case 0x80: // GET_IDLE
-            _ = writeReport([0xA0, 0x00], on: channel, label: "GET_IDLE_RESP")
+            writeReport([0xA0, 0x00], on: channel, label: "GET_IDLE_RESP")
         case 0x90: // SET_IDLE
-            _ = writeReport([0x00], on: channel, label: "SET_IDLE_ACK")
+            writeReport([0x00], on: channel, label: "SET_IDLE_ACK")
         default:
             logger.log(.hid, String(format: "Unhandled HIDP transaction 0x%02X", header))
-            _ = writeReport([0x03], on: channel, label: "HANDSHAKE_UNSUPPORTED")
+            writeReport([0x03], on: channel, label: "HANDSHAKE_UNSUPPORTED")
         }
     }
 }

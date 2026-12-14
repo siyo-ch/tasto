@@ -81,7 +81,6 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -91,7 +90,6 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
 struct VolKeyPoCApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
     @StateObject private var coordinator = PoCCoordinator()
@@ -125,7 +123,6 @@ struct VolKeyPoCApp: App {
                 }
             }
             Button("退出") {
-                coordinator.shutdown()
                 NSApp.terminate(nil)
             }
             .keyboardShortcut("q")

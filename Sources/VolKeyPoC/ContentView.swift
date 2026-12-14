@@ -27,12 +27,14 @@ struct ContentView: View {
         if coordinator.activeRoute == .bleAMS {
             return ams.isAdvertising ? "等待连接：在 iPhone / 手表蓝牙选 VolKey BLE" : "BLE 未启动"
         }
-        return hid.isServicePublished ? "就绪：点击下方连接，或在 iPhone 蓝牙点本 Mac" : "蓝牙服务未启动"
+        if hid.isConnectingOutgoing { return "正在建立蓝牙 HID 连接…" }
+        if !hid.isServicePublished { return "蓝牙服务未启动" }
+        if hid.connectionFailed { return "未能连接，请在 iPhone 打开蓝牙设置后重试" }
+        return primaryIPhone == nil ? "请在 iPhone 蓝牙设置中配对本 Mac" : "点击下方按钮连接已配对的 iPhone"
     }
 
     private var primaryIPhone: PairedClassicDevice? {
         hid.pairedDevices.first(where: { $0.name.localizedCaseInsensitiveContains("iphone") })
-            ?? hid.pairedDevices.first
     }
 
     var body: some View {
@@ -169,6 +171,13 @@ struct ContentView: View {
                         hid.disconnectChannels()
                     }
                     .buttonStyle(.bordered)
+                    .frame(maxWidth: .infinity)
+                } else if let phone = primaryIPhone {
+                    Button(hid.isConnectingOutgoing ? "连接中…" : "连接 \(phone.name)") {
+                        hid.connectToPairedDevice(address: phone.address)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(hid.isConnectingOutgoing)
                     .frame(maxWidth: .infinity)
                 } else {
                     Button("打开 Mac 蓝牙设置（去 iPhone 点本 Mac 连接）") {

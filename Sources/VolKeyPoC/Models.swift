@@ -64,27 +64,15 @@ enum ActiveTransportRoute: String, CaseIterable, Identifiable {
 enum HIDProfileMode: String, CaseIterable, Identifiable {
     case pureConsumerRemote = "Pure Consumer (CoD Remote 0x00250C)"
     case pureConsumerKeyboardCoD = "Pure Consumer (CoD Keyboard 0x002540)"
-    case comboKeyboardAndConsumer = "A/B Test: Consumer + Keyboard (0x07)"
 
     var id: String { rawValue }
-
-    var shortHint: String {
-        switch self {
-        case .pureConsumerRemote:
-            return "Only Usage Page 0x0C, no 0x07 Keyboard. CoD=Remote Control (keeps iOS virtual keyboard)."
-        case .pureConsumerKeyboardCoD:
-            return "Only Usage Page 0x0C, no 0x07 Keyboard, but CoD=Keyboard so iOS Bluetooth discovery lists it easily."
-        case .comboKeyboardAndConsumer:
-            return "Includes Usage Page 0x07 Keyboard collection (A/B baseline to compare iOS virtual keyboard hiding)."
-        }
-    }
 
     var classOfDevice: UInt32 {
         switch self {
         case .pureConsumerRemote:
             // Service: Limited Discoverable (0x2000) | Major: Peripheral (0x0500) | Minor: Remote Control (0x0C)
             return 0x00250C
-        case .pureConsumerKeyboardCoD, .comboKeyboardAndConsumer:
+        case .pureConsumerKeyboardCoD:
             // Service: Limited Discoverable (0x2000) | Major: Peripheral (0x0500) | Minor: Keyboard (0x40)
             return 0x002540
         }
@@ -94,14 +82,14 @@ enum HIDProfileMode: String, CaseIterable, Identifiable {
         switch self {
         case .pureConsumerRemote:
             return 0x0C
-        case .pureConsumerKeyboardCoD, .comboKeyboardAndConsumer:
+        case .pureConsumerKeyboardCoD:
             return 0x40
         }
     }
 
     var reportDescriptor: Data {
         // Report ID 1: Pure Consumer Control (Usage Page 0x0C) — 8 buttons in 1 byte
-        var bytes: [UInt8] = [
+        let bytes: [UInt8] = [
             0x05, 0x0C, // Usage Page (Consumer)
             0x09, 0x01, // Usage (Consumer Control)
             0xA1, 0x01, // Collection (Application)
@@ -122,36 +110,6 @@ enum HIDProfileMode: String, CaseIterable, Identifiable {
             0xC0        // End Collection
         ]
 
-        if self == .comboKeyboardAndConsumer {
-            // Report ID 2: Standard Keyboard (Usage Page 0x07) for A/B testing virtual keyboard behavior
-            bytes.append(contentsOf: [
-                0x05, 0x01, // Usage Page (Generic Desktop)
-                0x09, 0x06, // Usage (Keyboard)
-                0xA1, 0x01, // Collection (Application)
-                0x85, 0x02, //   Report ID (2)
-                0x05, 0x07, //   Usage Page (Keyboard/Keypad)
-                0x19, 0xE0, //   Usage Minimum (Left Control)
-                0x29, 0xE7, //   Usage Maximum (Right GUI)
-                0x15, 0x00, //   Logical Minimum (0)
-                0x25, 0x01, //   Logical Maximum (1)
-                0x75, 0x01, //   Report Size (1)
-                0x95, 0x08, //   Report Count (8)
-                0x81, 0x02, //   Input (Data, Var, Abs) - Modifier byte
-                0x95, 0x01, //   Report Count (1)
-                0x75, 0x08, //   Report Size (8)
-                0x81, 0x01, //   Input (Const) - Reserved byte
-                0x95, 0x06, //   Report Count (6)
-                0x75, 0x08, //   Report Size (8)
-                0x15, 0x00, //   Logical Minimum (0)
-                0x25, 0x65, //   Logical Maximum (101)
-                0x05, 0x07, //   Usage Page (Keyboard/Keypad)
-                0x19, 0x00, //   Usage Minimum (0)
-                0x29, 0x65, //   Usage Maximum (101)
-                0x81, 0x00, //   Input (Data, Array) - 6 keycodes
-                0xC0        // End Collection
-            ])
-        }
-
         return Data(bytes)
     }
 }
@@ -164,11 +122,9 @@ enum HotkeyModifier: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-struct PairedClassicDevice: Identifiable, Hashable {
+struct PairedClassicDevice: Identifiable, Hashable, Codable {
     let address: String
     let name: String
-    let isConnected: Bool
-    let isPaired: Bool
 
     var id: String { address }
 }
