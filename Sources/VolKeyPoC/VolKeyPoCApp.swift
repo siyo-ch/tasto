@@ -42,8 +42,10 @@ final class PoCCoordinator: ObservableObject {
         self.logger = logStore
         self.hid = ClassicHIDTransport(logger: logStore)
         self.ams = BLEAMSTransport(logger: logStore)
-        logStore.log(.system, "VolKey PoC started in Classic BT HID mode (Pure Consumer 0x0C).")
-        self.hid.startService()
+        logStore.log(.system, "VolKey PoC initialized (starting Classic BT HID once main RunLoop is active).")
+        DispatchQueue.main.async { [weak self] in
+            self?.hid.startService()
+        }
     }
 
     func send(_ command: MediaCommand) {

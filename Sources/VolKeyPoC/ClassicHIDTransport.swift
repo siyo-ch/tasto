@@ -29,6 +29,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     private var sdpRecord: IOBluetoothSDPServiceRecord?
     private var incomingControlNotification: IOBluetoothUserNotification?
     private var incomingInterruptNotification: IOBluetoothUserNotification?
+    private var incomingAnyL2CAPNotification: IOBluetoothUserNotification?
     private var aclConnectNotification: IOBluetoothUserNotification?
     private var codRefreshTimer: Timer?
     private var originalClassOfDevice: UInt32 = 0
@@ -91,30 +92,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             return
         }
 
-        // 1. Register incoming L2CAP notifications for PSM 0x0011 (Control) and 0x0013 (Interrupt)
-        incomingControlNotification = IOBluetoothL2CAPChannel.register(
-            forChannelOpenNotifications: self,
-            selector: #selector(handleIncomingL2CAPChannel(_:channel:)),
-            withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl),
-            direction: kIOBluetoothUserNotificationChannelDirectionIncoming
-        )
-        incomingInterruptNotification = IOBluetoothL2CAPChannel.register(
-            forChannelOpenNotifications: self,
-            selector: #selector(handleIncomingL2CAPChannel(_:channel:)),
-            withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt),
-            direction: kIOBluetoothUserNotificationChannelDirectionIncoming
-        )
-        aclConnectNotification = IOBluetoothDevice.register(
-            forConnectNotifications: self,
-            selector: #selector(handleACLDeviceConnected(_:device:))
-        )
-
-        logger.log(
-            .hid,
-            "L2CAP incoming listeners registered — PSM 0x11: \(incomingControlNotification != nil ? "OK" : "FAIL"), PSM 0x13: \(incomingInterruptNotification != nil ? "OK" : "FAIL")"
-        )
-
-        // 2. Apply Class of Device (periodic refresh required because macOS caps duration at 30–120s)
+        // 1. Apply Class of Device (periodic refresh required because macOS caps duration at 30–120s)
         applyClassOfDevice(profileMode.classOfDevice)
         codRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
@@ -123,7 +101,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             }
         }
 
-        // 3. Publish SDP Service Record for Classic Bluetooth HID (0x1124)
+        // 2. Publish SDP Service Record FIRST so bluetoothd creates the L2CAP PSM 0x11 / 0x13 listeners
         let sdpDict = buildHIDServiceDictionary(profile: profileMode)
         guard let record = IOBluetoothSDPServiceRecord.publishedServiceRecord(with: sdpDict) else {
             logger.log(.hid, "ERROR: IOBluetoothSDPServiceRecord.publishedServiceRecord(with:) returned nil!")
@@ -140,6 +118,34 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         self.serviceHandle = handle
         self.publishedPSM = psm
         self.isServicePublished = true
+
+        // 3. Register L2CAP channel open notifications AFTER SDP publish (on active main RunLoop),
+        // using BOTH unfiltered listener and explicit PSM 0x11/0x13 DirectionAny listeners!
+        incomingAnyL2CAPNotification = IOBluetoothL2CAPChannel.register(
+            forChannelOpenNotifications: self,
+            selector: #selector(handleIncomingL2CAPChannel(_:channel:))
+        )
+        incomingControlNotification = IOBluetoothL2CAPChannel.register(
+            forChannelOpenNotifications: self,
+            selector: #selector(handleIncomingL2CAPChannel(_:channel:)),
+            withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl),
+            direction: kIOBluetoothUserNotificationChannelDirectionAny
+        )
+        incomingInterruptNotification = IOBluetoothL2CAPChannel.register(
+            forChannelOpenNotifications: self,
+            selector: #selector(handleIncomingL2CAPChannel(_:channel:)),
+            withPSM: BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt),
+            direction: kIOBluetoothUserNotificationChannelDirectionAny
+        )
+        aclConnectNotification = IOBluetoothDevice.register(
+            forConnectNotifications: self,
+            selector: #selector(handleACLDeviceConnected(_:device:))
+        )
+
+        logger.log(
+            .hid,
+            "L2CAP listeners registered AFTER SDP — Any: \(incomingAnyL2CAPNotification != nil ? "OK" : "FAIL"), 0x11: \(incomingControlNotification != nil ? "OK" : "FAIL"), 0x13: \(incomingInterruptNotification != nil ? "OK" : "FAIL")"
+        )
 
         let descHex = profileMode.reportDescriptor.map { String(format: "%02X", $0) }.joined(separator: " ")
         logger.log(
@@ -171,6 +177,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     private func cleanupNotificationsAndTimers() {
         codRefreshTimer?.invalidate()
         codRefreshTimer = nil
+        incomingAnyL2CAPNotification?.unregister()
+        incomingAnyL2CAPNotification = nil
         incomingControlNotification?.unregister()
         incomingControlNotification = nil
         incomingInterruptNotification?.unregister()
@@ -268,17 +276,19 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
     // MARK: - Objective-C Callbacks (Incoming Connections — invoked on IOBluetooth background XPC queue!)
 
-    @objc nonisolated private func handleACLDeviceConnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        let name = device.name ?? "(Unnamed)"
-        let addr = device.addressString ?? "?"
-        let paired = device.isPaired()
+    @objc nonisolated func handleACLDeviceConnected(_ notification: IOBluetoothUserNotification?, device: IOBluetoothDevice?) {
+        let name = device?.name ?? "(Unnamed)"
+        let addr = device?.addressString ?? "?"
+        let paired = device?.isPaired() ?? false
         DispatchQueue.main.async { [weak self] in
             self?.logger.log(.hid, "Baseband ACL connected: \(name) [\(addr)] paired=\(paired)")
         }
     }
 
-    @objc nonisolated private func handleIncomingL2CAPChannel(_ notification: IOBluetoothUserNotification, channel: IOBluetoothL2CAPChannel) {
+    @objc nonisolated func handleIncomingL2CAPChannel(_ notification: IOBluetoothUserNotification?, channel: IOBluetoothL2CAPChannel?) {
+        guard let channel else { return }
         let psm = channel.psm
+        let objID = channel.objectID
         let devName = channel.device?.name ?? "(Unknown)"
         let devAddr = channel.device?.addressString ?? "?"
         let incoming = channel.isIncoming()
@@ -288,7 +298,17 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.logger.log(.hid, String(format: "Incoming L2CAP channel! PSM=0x%04X from %@ [%@] incoming=%@ setDelegate=%d", psm, devName, devAddr, incoming ? "YES" : "NO", delRet))
+            // Deduplicate if both Any-PSM and specific-PSM listeners fire for the same channel
+            if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl),
+               self.controlChannel?.objectID == objID && self.isControlChannelOpen {
+                return
+            }
+            if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt),
+               self.interruptChannel?.objectID == objID && self.isInterruptChannelOpen {
+                return
+            }
+
+            self.logger.log(.hid, String(format: "L2CAP channel opened! PSM=0x%04X objID=%llu from %@ [%@] incoming=%@ setDelegate=%d", psm, objID, devName, devAddr, incoming ? "YES" : "NO", delRet))
 
             self.connectedDeviceName = devName
             self.connectedDeviceAddress = devAddr
@@ -299,7 +319,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             } else if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt) {
                 self.interruptChannel = channel
                 self.isInterruptChannelOpen = true
-                self.logger.log(.hid, "HID Interrupt channel READY! You can now send Volume / Media commands.")
+                self.logger.log(.hid, "HID Interrupt channel (0x13) READY! Green light ON — send Volume/Media now.")
             }
         }
     }
