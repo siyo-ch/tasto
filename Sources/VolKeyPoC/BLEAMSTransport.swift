@@ -448,12 +448,14 @@ extension BLEAMSTransport: CBCentralManagerDelegate {
         let connectable = (advertisementData[CBAdvertisementDataIsConnectable] as? NSNumber)?.boolValue ?? true
         let svcUUIDs = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID])?.map(\.uuidString) ?? []
         let rssiVal = RSSI.intValue
+        // In Bluetooth Core Spec, RSSI == 127 (0x7F) means "RSSI unavailable", NOT +127 dBm!
+        guard rssiVal != 127 && rssiVal < 0 else { return }
         let mfgData = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data
         let isAppleDevice = (mfgData?.count ?? 0) >= 2 && mfgData![0] == 0x4C && mfgData![1] == 0x00
 
         // Show named peripherals OR strong nearby connectable Apple devices (e.g. iPhone/Watch Continuity)
         let hasName = (peripheral.name != nil || localName != nil)
-        guard connectable && (hasName || (isAppleDevice && rssiVal > -70)) else { return }
+        guard connectable && (hasName || (isAppleDevice && rssiVal > -62)) else { return }
         let displayName = hasName ? name : "Nearby Apple BLE (\(id.uuidString.prefix(6)))"
 
         Task { @MainActor [weak self] in
