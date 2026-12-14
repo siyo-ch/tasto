@@ -18,8 +18,8 @@ final class PoCCoordinator: ObservableObject {
         }
     }()
 
-    @Published var activeRoute: ActiveTransportRoute = .bleAMS
-    @Published var simpleMode: SimpleTransportMode = .bleAMS {
+    @Published var activeRoute: ActiveTransportRoute = .classicHID
+    @Published var simpleMode: SimpleTransportMode = .hid {
         didSet {
             switch simpleMode {
             case .hid:
@@ -42,8 +42,8 @@ final class PoCCoordinator: ObservableObject {
         self.logger = logStore
         self.hid = ClassicHIDTransport(logger: logStore)
         self.ams = BLEAMSTransport(logger: logStore)
-        logStore.log(.system, "VolKey PoC started in BLE AMS mode (no existing Bluetooth pairing touched).")
-        self.ams.startAdvertising()
+        logStore.log(.system, "VolKey PoC started in Classic BT HID mode (Pure Consumer 0x0C).")
+        self.hid.startService()
     }
 
     func send(_ command: MediaCommand) {

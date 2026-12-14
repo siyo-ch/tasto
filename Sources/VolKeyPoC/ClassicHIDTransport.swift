@@ -41,6 +41,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     private var writeTimestamps: [Int: CFAbsoluteTime] = [:]
     private var nextWriteToken: Int = 1
     private var pendingReleaseWorkItem: DispatchWorkItem?
+    private let writeQueue = DispatchQueue(label: "com.volkey.hid.write", qos: .userInteractive)
 
     init(logger: LogStore) {
         self.logger = logger
@@ -304,56 +305,67 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     }
 
     private func writeReport(_ bytes: [UInt8], on channel: IOBluetoothL2CAPChannel, label: String) -> Bool {
-        var mutableBytes = bytes
-        let token = nextWriteToken
-        nextWriteToken += 1
-        writeTimestamps[token] = CFAbsoluteTimeGetCurrent()
-        let refcon = UnsafeMutableRawPointer(bitPattern: token)
-
-        let ret: IOReturn = mutableBytes.withUnsafeMutableBytes { rawBuf in
-            guard let ptr = rawBuf.baseAddress else { return kIOReturnBadArgument }
-            return channel.writeAsync(ptr, length: UInt16(rawBuf.count), refcon: refcon)
-        }
-
         let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
-        if ret != kIOReturnSuccess {
-            writeTimestamps.removeValue(forKey: token)
-            logger.log(.hid, String(format: "Write FAILED [%@] (%@): IOReturn=%d (0x%08X)", label, hex, ret, UInt32(bitPattern: ret)))
-            return false
+        let psm = channel.psm
+        logger.log(.hid, "TX PSM 0x\(String(format: "%02X", psm)) [\(label)]: \(hex)")
+
+        writeQueue.async { [weak self] in
+            var buf = bytes
+            let start = CFAbsoluteTimeGetCurrent()
+            let ret: IOReturn = buf.withUnsafeMutableBytes { rawBuf in
+                guard let ptr = rawBuf.baseAddress else { return kIOReturnBadArgument }
+                return channel.writeSync(ptr, length: UInt16(rawBuf.count))
+            }
+            let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.lastLatencyMs = ms
+                if ret == kIOReturnSuccess {
+                    self.logger.log(.hid, String(format: "Write OK PSM 0x%02X [%@] (%.1f ms)", psm, label, ms))
+                } else {
+                    self.logger.log(.hid, String(format: "Write FAILED [%@] (%@): IOReturn=%d (0x%08X) (%.1f ms)", label, hex, ret, UInt32(bitPattern: ret), ms))
+                }
+            }
         }
-        logger.log(.hid, "TX PSM 0x\(String(format: "%02X", channel.psm)) [\(label)]: \(hex)")
         return true
     }
 
-    // MARK: - Objective-C Callbacks (Incoming Connections)
+    // MARK: - Objective-C Callbacks (Incoming Connections — invoked on IOBluetooth background XPC queue!)
 
-    @objc private func handleACLDeviceConnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        logger.log(.hid, "Baseband ACL connected: \(device.name ?? "(Unnamed)") [\(device.addressString ?? "?")] paired=\(device.isPaired())")
-        refreshPairedDevices()
+    @objc nonisolated private func handleACLDeviceConnected(_ notification: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        let name = device.name ?? "(Unnamed)"
+        let addr = device.addressString ?? "?"
+        let paired = device.isPaired()
+        DispatchQueue.main.async { [weak self] in
+            self?.logger.log(.hid, "Baseband ACL connected: \(name) [\(addr)] paired=\(paired)")
+        }
     }
 
-    @objc private func handleIncomingL2CAPChannel(_ notification: IOBluetoothUserNotification, channel: IOBluetoothL2CAPChannel) {
+    @objc nonisolated private func handleIncomingL2CAPChannel(_ notification: IOBluetoothUserNotification, channel: IOBluetoothL2CAPChannel) {
         let psm = channel.psm
         let devName = channel.device?.name ?? "(Unknown)"
         let devAddr = channel.device?.addressString ?? "?"
-        logger.log(.hid, String(format: "Incoming L2CAP channel! PSM=0x%04X from %@ [%@] incoming=%@", psm, devName, devAddr, channel.isIncoming() ? "YES" : "NO"))
+        let incoming = channel.isIncoming()
 
         // CRITICAL: Register delegate immediately so L2CAP configuration completes!
         let delRet = channel.setDelegate(self)
-        logger.log(.hid, "channel.setDelegate(self) for PSM 0x\(String(format: "%04X", psm)) -> IOReturn=\(delRet)")
 
-        connectedDeviceName = devName
-        connectedDeviceAddress = devAddr
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.logger.log(.hid, String(format: "Incoming L2CAP channel! PSM=0x%04X from %@ [%@] incoming=%@ setDelegate=%d", psm, devName, devAddr, incoming ? "YES" : "NO", delRet))
 
-        if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl) {
-            controlChannel = channel
-            isControlChannelOpen = true
-        } else if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt) {
-            interruptChannel = channel
-            isInterruptChannelOpen = true
-            logger.log(.hid, "HID Interrupt channel READY! You can now send Volume / Media commands.")
+            self.connectedDeviceName = devName
+            self.connectedDeviceAddress = devAddr
+
+            if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl) {
+                self.controlChannel = channel
+                self.isControlChannelOpen = true
+            } else if psm == BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDInterrupt) {
+                self.interruptChannel = channel
+                self.isInterruptChannelOpen = true
+                self.logger.log(.hid, "HID Interrupt channel READY! You can now send Volume / Media commands.")
+            }
         }
-        refreshPairedDevices()
     }
 
     // MARK: - SDP Service Dictionary Builder
@@ -476,7 +488,6 @@ extension ClassicHIDTransport: IOBluetoothL2CAPChannelDelegate {
                 self.targetDeviceForOutgoing = nil
                 self.logger.log(.hid, "HID Interrupt channel (0x13) OPEN & READY!")
             }
-            self.refreshPairedDevices()
         }
     }
 
@@ -496,7 +507,6 @@ extension ClassicHIDTransport: IOBluetoothL2CAPChannelDelegate {
                 self.connectedDeviceName = nil
                 self.connectedDeviceAddress = nil
             }
-            self.refreshPairedDevices()
         }
     }
 
