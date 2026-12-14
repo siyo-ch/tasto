@@ -39,7 +39,7 @@ fi
 
 if [[ -n "$SIGN_IDENTITY" ]]; then
   echo "==> Signing with Apple Development identity: ${SIGN_IDENTITY} (unsandboxed)"
-  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+  codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 else
   echo "==> No valid Apple Development identity found; using ad-hoc signature (-)"
   codesign --force --deep --sign - "$APP_BUNDLE"
