@@ -217,11 +217,11 @@ func renderIcon(size: Int) -> NSImage {
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Two clean concentric Alpine Jade acoustic waves (calm, refined, zero neon blur)
+    // Two clean concentric Matcha Botanical Sage acoustic waves (calm, refined, zero neon blur)
     let waveOrigin = CGPoint(x: cx + unit * 0.014, y: cy)
     let waveSpecs: [(radius: CGFloat, color: NSColor)] = [
-        (unit * 0.128, NSColor(calibratedRed: 0.196, green: 0.745, blue: 0.545, alpha: 1.0)),
-        (unit * 0.236, NSColor(calibratedRed: 0.196, green: 0.745, blue: 0.545, alpha: 0.80))
+        (unit * 0.128, NSColor(calibratedRed: 0.420, green: 0.690, blue: 0.451, alpha: 1.0)),
+        (unit * 0.236, NSColor(calibratedRed: 0.420, green: 0.690, blue: 0.451, alpha: 0.80))
     ]
 
     for spec in waveSpecs {

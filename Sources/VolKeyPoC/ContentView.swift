@@ -223,7 +223,7 @@ struct RemoteDeckView: View {
                                 .contentShape(Capsule(style: .continuous))
                                 .volKeyLiquidGlass(
                                     in: Capsule(style: .continuous),
-                                    tint: coordinator.isBroadcastActive ? palette.accent.opacity(0.22) : nil,
+                                    tint: coordinator.isBroadcastActive ? palette.accentTint.opacity(0.20) : nil,
                                     interactive: true,
                                     reduceTransparency: reduceTransparency,
                                     fallbackColor: coordinator.isBroadcastActive ? palette.accentSoftFill : palette.fallbackGlassFill
@@ -393,7 +393,7 @@ struct RemoteDeckView: View {
                         .contentShape(Capsule(style: .continuous))
                         .volKeyLiquidGlass(
                             in: Capsule(style: .continuous),
-                            tint: palette.accent.opacity(0.22),
+                            tint: palette.accentTint.opacity(0.20),
                             interactive: true,
                             reduceTransparency: reduceTransparency,
                             fallbackColor: palette.accentSoftFill
@@ -599,7 +599,7 @@ struct RemoteDeckView: View {
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .controlSize(.small)
-                .tint(palette.accent)
+                .tint(palette.accentTint)
             }
             .padding(VolKeyLayout.cardPadding)
 
@@ -715,7 +715,7 @@ struct RemoteDeckView: View {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.mini)
-                    .tint(palette.accent)
+                    .tint(palette.accentTint)
             }
 
             Rectangle()
@@ -887,7 +887,7 @@ struct RemoteDeckView: View {
     private func logCategoryColor(_ category: LogCategory) -> Color {
         switch category {
         case .system: return Color(red: 0.62, green: 0.68, blue: 0.78)
-        case .hid: return Color(red: 0.22, green: 0.78, blue: 0.57)
+        case .hid: return Color(red: 0.48, green: 0.77, blue: 0.51)
         case .hotkey: return Color(red: 0.92, green: 0.72, blue: 0.28)
         }
     }
@@ -1089,10 +1089,10 @@ private struct ConnectionActionControl: View {
                 .contentShape(Capsule(style: .continuous))
                 .volKeyLiquidGlass(
                     in: Capsule(style: .continuous),
-                    tint: (isHovered ? palette.destructive : palette.accent).opacity(0.22),
+                    tint: (isHovered ? palette.destructive : palette.accentTint).opacity(0.20),
                     interactive: true,
                     reduceTransparency: reduceTransparency,
-                    fallbackColor: (isHovered ? palette.destructive : palette.accent).opacity(0.14)
+                    fallbackColor: (isHovered ? palette.destructive : palette.accentTint).opacity(0.14)
                 )
             }
             .buttonStyle(.plain)

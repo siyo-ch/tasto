@@ -131,16 +131,24 @@ struct VolKeyPalette {
             : Color(red: 0.518, green: 0.549, blue: 0.604)
     }
 
-    // MARK: Single Signature Accent — Alpine Jade (Calm Botanical Green, Saturation < 72%, WCAG AA)
+    // MARK: Single Signature Accent — Matcha Botanical Sage (Low-Saturation Calm Green)
 
+    /// High-contrast ink for connected labels, checkmarks, and icons.
     var accent: Color {
         isDark
-            ? Color(red: 0.220, green: 0.776, blue: 0.573) // #38C692 (calm luminous jade)
-            : Color(red: 0.082, green: 0.478, blue: 0.341) // #157A57 (5.36:1 on white, refined pine-jade)
+            ? Color(red: 0.510, green: 0.788, blue: 0.541) // #82C98A
+            : Color(red: 0.239, green: 0.420, blue: 0.259) // #3D6B42 (5.8:1 on white)
+    }
+
+    /// Cleaner, slightly brighter matcha shade for Liquid Glass tints, toggles, and wave meters.
+    var accentTint: Color {
+        isDark
+            ? Color(red: 0.424, green: 0.710, blue: 0.455) // #6CB574
+            : Color(red: 0.357, green: 0.604, blue: 0.384) // #5B9A62
     }
 
     var accentSoftFill: Color {
-        accent.opacity(isDark ? 0.20 : 0.12)
+        accentTint.opacity(isDark ? 0.20 : 0.14)
     }
 
     // MARK: Strict Semantic Accents
@@ -311,13 +319,13 @@ struct VolKeyMark: View {
                 )
                 .padding(2.5)
 
-            // Crisp white speaker + refined Alpine Jade acoustic waves (matches AppIcon.icns)
+            // Crisp white speaker + Matcha Sage acoustic waves (matches AppIcon.icns)
             Image(systemName: "speaker.wave.2.fill")
                 .font(.system(size: 8.5, weight: .semibold))
                 .foregroundStyle(
                     Color.white.opacity(0.96),
                     isConnected
-                        ? Color(red: 0.196, green: 0.745, blue: 0.545)
+                        ? Color(red: 0.420, green: 0.690, blue: 0.451)
                         : Color.white.opacity(0.62)
                 )
                 .symbolRenderingMode(.palette)
@@ -402,7 +410,7 @@ struct LiquidGlassDeckKey: View {
         .contentShape(keyShape)
         .volKeyLiquidGlass(
             in: keyShape,
-            tint: isHighlighted ? activeColor.opacity(0.28) : nil,
+            tint: isHighlighted ? (highlightTint ?? palette.accentTint).opacity(0.24) : nil,
             interactive: isEnabled,
             reduceTransparency: reduceTransparency,
             fallbackColor: palette.fallbackGlassFill
@@ -517,7 +525,7 @@ struct KeycapBadge: View {
         .frame(minWidth: 26, minHeight: 26)
         .volKeyLiquidGlass(
             in: shape,
-            tint: isAccent ? palette.accent.opacity(0.22) : nil,
+            tint: isAccent ? palette.accentTint.opacity(0.20) : nil,
             interactive: interactive,
             reduceTransparency: reduceTransparency,
             fallbackColor: palette.fallbackGlassFill
@@ -560,7 +568,7 @@ struct GlassIconButton: View {
                 .contentShape(Circle())
                 .volKeyLiquidGlass(
                     in: Circle(),
-                    tint: isActive ? palette.accent.opacity(0.22) : nil,
+                    tint: isActive ? palette.accentTint.opacity(0.20) : nil,
                     interactive: true,
                     reduceTransparency: reduceTransparency,
                     fallbackColor: isActive ? palette.accentSoftFill : palette.fallbackGlassFill
@@ -665,7 +673,7 @@ struct AcousticPulseStrip: View {
                 intensity = 0.40 + (1.0 - dist) * 0.60
             case .mute: intensity = 0.7
             }
-            return palette.accent.opacity(intensity)
+            return palette.accentTint.opacity(intensity)
         }
 
         if isConnected {
