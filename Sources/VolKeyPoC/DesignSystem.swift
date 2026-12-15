@@ -273,7 +273,7 @@ struct MainWindowConfigurator: NSViewRepresentable {
     }
 }
 
-// MARK: - Brand Mark (Matches Redesigned Anodized Titanium + Graphite + Vermilion App Icon)
+// MARK: - Brand Mark (Matches VolKey.icon: Alabaster × Mid-Slate × Pure White Volume Tile)
 
 struct VolKeyMark: View {
     let isConnected: Bool
@@ -285,13 +285,13 @@ struct VolKeyMark: View {
         let palette = VolKeyPalette(colorScheme: colorScheme)
 
         ZStack {
-            // Anodized titanium chassis
+            // Alabaster (Light) / Matte Obsidian (Dark) squircle
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: palette.isDark
-                            ? [Color(red: 0.27, green: 0.29, blue: 0.34), Color(red: 0.17, green: 0.19, blue: 0.23)]
-                            : [Color(red: 0.96, green: 0.97, blue: 0.98), Color(red: 0.86, green: 0.88, blue: 0.91)],
+                            ? [Color(red: 0.137, green: 0.145, blue: 0.173), Color(red: 0.078, green: 0.086, blue: 0.106)]
+                            : [Color(red: 0.980, green: 0.984, blue: 0.992), Color(red: 0.937, green: 0.945, blue: 0.961)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -299,36 +299,40 @@ struct VolKeyMark: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(
-                            palette.isDark ? Color.white.opacity(0.16) : Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.14),
-                            lineWidth: 0.65
+                            isConnected
+                                ? palette.accentTint.opacity(0.70)
+                                : (palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08)),
+                            lineWidth: 0.75
                         )
                 )
                 .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.10), radius: 2, x: 0, y: 1)
 
-            // Inner matte graphite keycap
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.25, green: 0.28, blue: 0.34),
-                            Color(red: 0.14, green: 0.16, blue: 0.21)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
+            // Outer Swiss Mid-Slate track + inset Pure White solid volume level
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 3.0, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.639, green: 0.675, blue: 0.733),
+                                Color(red: 0.702, green: 0.729, blue: 0.784)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
                     )
-                )
-                .padding(2.5)
+                    .frame(width: 9.5, height: 15.5)
 
-            // Crisp white speaker + Matcha Sage acoustic waves (matches AppIcon.icns)
-            Image(systemName: "speaker.wave.2.fill")
-                .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(
-                    Color.white.opacity(0.96),
-                    isConnected
-                        ? Color(red: 0.420, green: 0.690, blue: 0.451)
-                        : Color.white.opacity(0.62)
+                UnevenRoundedRectangle(
+                    topLeadingRadius: 0,
+                    bottomLeadingRadius: 2.0,
+                    bottomTrailingRadius: 2.0,
+                    topTrailingRadius: 0,
+                    style: .continuous
                 )
-                .symbolRenderingMode(.palette)
+                .fill(Color.white)
+                .frame(width: 7.5, height: 8.5)
+                .padding(.bottom, 1.0)
+            }
         }
         .frame(width: 22, height: 22)
         .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isConnected)

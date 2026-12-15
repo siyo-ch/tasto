@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Exact 2x of P2-B Pure White Solid Level: 344x392 at (340, 440), crisp sharp 90° top edge, concentric r=96 bottom -->
+  <path fill="#FFFFFF" d="
+    M 340,440
+    L 684,440
+    L 684,718
+    C 684,790 644,832 572,832
+    L 452,832
+    C 380,832 340,790 340,718
+    Z
+  "/>
+</svg>

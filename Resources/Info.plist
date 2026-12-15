@@ -15,7 +15,9 @@
     <key>CFBundleExecutable</key>
     <string>VolKeyPoC</string>
     <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
+    <string>VolKey</string>
+    <key>CFBundleIconName</key>
+    <string>VolKey</string>
     <key>CFBundleIdentifier</key>
     <string>com.volkey.poc</string>
     <key>CFBundleInfoDictionaryVersion</key>

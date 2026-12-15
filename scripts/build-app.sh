@@ -25,8 +25,21 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 mkdir -p "$APP_BUNDLE/Contents/Resources/en.lproj" "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj"
-if [[ -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
-  cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+if [[ -d "$ROOT_DIR/Resources/VolKey.icon" ]]; then
+  echo "==> Compiling Icon Composer bundle (Resources/VolKey.icon -> Assets.car + VolKey.icns)..."
+  xcrun actool "$ROOT_DIR/Resources/VolKey.icon" \
+    --compile "$APP_BUNDLE/Contents/Resources" \
+    --output-format human-readable-text \
+    --notices --warnings --errors \
+    --output-partial-info-plist "$BUILD_DIR/icon-partial-info.plist" \
+    --app-icon VolKey \
+    --include-all-app-icons \
+    --enable-on-demand-resources NO \
+    --development-region en \
+    --target-device mac \
+    --minimum-deployment-target 14.0 \
+    --platform macosx
+  rm -f "$BUILD_DIR/icon-partial-info.plist"
 fi
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 

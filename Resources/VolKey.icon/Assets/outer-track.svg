@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="trackGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#A3ACBB"/>
+      <stop offset="100%" stop-color="#B3BAC8"/>
+    </linearGradient>
+  </defs>
+  <!-- Exact 2x of P2-B Outer Track: 424x720 centered at (300, 152), continuous squircle corners r=136 -->
+  <path fill="url(#trackGrad)" d="
+    M 456,152
+    L 568,152
+    C 668,152 724,208 724,308
+    L 724,716
+    C 724,816 668,872 568,872
+    L 456,872
+    C 356,872 300,816 300,716
+    L 300,308
+    C 300,208 356,152 456,152
+    Z
+  "/>
+</svg>
