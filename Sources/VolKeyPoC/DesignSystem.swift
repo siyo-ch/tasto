@@ -339,6 +339,123 @@ struct VolKeyMark: View {
     }
 }
 
+// MARK: - Menu Bar Template Glyph (1:1 VolKey.icon Squircle Tile with Cutout Track & Solid Level)
+
+@MainActor
+enum VolKeyMenuBarIcon {
+    private static let connectedImage: NSImage = render(isConnected: true)
+    private static let idleImage: NSImage = render(isConnected: false)
+
+    static func image(isConnected: Bool) -> NSImage {
+        isConnected ? connectedImage : idleImage
+    }
+
+    private static func squircle(in rect: NSRect, cornerSpan c: CGFloat, handle h: CGFloat) -> NSBezierPath {
+        let x0 = rect.minX
+        let x1 = rect.maxX
+        let y0 = rect.minY
+        let y1 = rect.maxY
+        let p = NSBezierPath()
+        p.move(to: NSPoint(x: x0 + c, y: y0))
+        p.line(to: NSPoint(x: x1 - c, y: y0))
+        p.curve(
+            to: NSPoint(x: x1, y: y0 + c),
+            controlPoint1: NSPoint(x: x1 - h, y: y0),
+            controlPoint2: NSPoint(x: x1, y: y0 + h)
+        )
+        p.line(to: NSPoint(x: x1, y: y1 - c))
+        p.curve(
+            to: NSPoint(x: x1 - c, y: y1),
+            controlPoint1: NSPoint(x: x1, y: y1 - h),
+            controlPoint2: NSPoint(x: x1 - h, y: y1)
+        )
+        p.line(to: NSPoint(x: x0 + c, y: y1))
+        p.curve(
+            to: NSPoint(x: x0, y: y1 - c),
+            controlPoint1: NSPoint(x: x0 + h, y: y1),
+            controlPoint2: NSPoint(x: x0, y: y1 - h)
+        )
+        p.line(to: NSPoint(x: x0, y: y0 + c))
+        p.curve(
+            to: NSPoint(x: x0 + c, y: y0),
+            controlPoint1: NSPoint(x: x0, y: y0 + h),
+            controlPoint2: NSPoint(x: x0 + h, y: y0)
+        )
+        p.close()
+        return p
+    }
+
+    private static func render(isConnected: Bool) -> NSImage {
+        let canvasSize = NSSize(width: 16, height: 18)
+        let tileSize: CGFloat = 15.0
+        let image = NSImage(size: canvasSize, flipped: true) { _ in
+            let ox = (canvasSize.width - tileSize) / 2.0
+            let oy = (canvasSize.height - tileSize) / 2.0
+            let s = tileSize / 1024.0
+            func pt(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+                NSPoint(x: ox + x * s, y: oy + y * s)
+            }
+
+            // 1. Outer continuous macOS squircle tile (100% crisp foreground)
+            let tile = squircle(
+                in: NSRect(x: ox, y: oy, width: tileSize, height: tileSize),
+                cornerSpan: 300 * s,
+                handle: 110 * s
+            )
+
+            // 2. Punched-out vertical track (transparent cutout, optically widened for 15pt clarity)
+            let tx0: CGFloat = 260
+            let tx1: CGFloat = 764
+            let ty0: CGFloat = 116
+            let ty1: CGFloat = 908
+            let track = squircle(
+                in: NSRect(x: ox + tx0 * s, y: oy + ty0 * s, width: (tx1 - tx0) * s, height: (ty1 - ty0) * s),
+                cornerSpan: 180 * s,
+                handle: 64 * s
+            )
+
+            // 3. Inset solid level (100% crisp foreground, flat 90-degree top, concentric bottom)
+            let gap: CGFloat = 78
+            let lx0 = tx0 + gap
+            let lx1 = tx1 - gap
+            let ly1 = ty1 - gap
+            let ly0: CGFloat = isConnected ? 446 : 504
+            let lc: CGFloat = 180 - gap
+            let lh: CGFloat = 36
+
+            let level = NSBezierPath()
+            level.move(to: pt(lx0, ly0))
+            level.line(to: pt(lx1, ly0))
+            level.line(to: pt(lx1, ly1 - lc))
+            level.curve(
+                to: pt(lx1 - lc, ly1),
+                controlPoint1: pt(lx1, ly1 - lh),
+                controlPoint2: pt(lx1 - lh, ly1)
+            )
+            level.line(to: pt(lx0 + lc, ly1))
+            level.curve(
+                to: pt(lx0, ly1 - lc),
+                controlPoint1: pt(lx0 + lh, ly1),
+                controlPoint2: pt(lx0, ly1 - lh)
+            )
+            level.close()
+
+            // Even-odd compound fill: pure 100% opaque template glyph (zero muddy half-alpha)
+            let combined = NSBezierPath()
+            combined.windingRule = .evenOdd
+            combined.append(tile)
+            combined.append(track)
+            combined.append(level)
+            NSColor.black.setFill()
+            combined.fill()
+
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+}
+
 // MARK: - Interactive Native Liquid Glass Remote Key (Concentric 12pt Radius + Hold Repeat)
 
 struct LiquidGlassDeckKey: View {

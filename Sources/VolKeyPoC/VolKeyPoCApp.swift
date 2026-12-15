@@ -306,8 +306,8 @@ private struct MenuBarStatusIcon: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Image(systemName: hid.isReadyToSend ? "speaker.wave.2.fill" : "speaker.wave.2")
-                .symbolRenderingMode(.hierarchical)
+            Image(nsImage: VolKeyMenuBarIcon.image(isConnected: hid.isReadyToSend))
+                .accessibilityLabel("VolKey")
             if hid.connectedCount >= 2 {
                 Text("\(hid.connectedCount)")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
