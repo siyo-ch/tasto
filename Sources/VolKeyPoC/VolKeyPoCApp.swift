@@ -1,47 +1,20 @@
 import SwiftUI
 import AppKit
 
-enum SimpleTransportMode: String, CaseIterable, Identifiable {
-    case hid
-    case bleAMS
-    var id: String { rawValue }
-}
-
 @MainActor
 final class PoCCoordinator: ObservableObject {
     let logger: LogStore
     let hid: ClassicHIDTransport
-    let ams: BLEAMSTransport
     lazy var hotkeys: GlobalHotkeyMonitor = {
         GlobalHotkeyMonitor(logger: logger) { [weak self] cmd in
             self?.send(cmd)
         }
     }()
 
-    @Published var activeRoute: ActiveTransportRoute = .classicHID
-    @Published var simpleMode: SimpleTransportMode = .hid {
-        didSet {
-            switch simpleMode {
-            case .hid:
-                activeRoute = .classicHID
-                ams.stopAdvertising()
-                if !hid.isServicePublished {
-                    hid.startService()
-                }
-            case .bleAMS:
-                activeRoute = .bleAMS
-                hid.stopService()
-                ams.startAdvertising()
-                ams.probeConnectedAMSPeers()
-            }
-        }
-    }
-
     init() {
         let logStore = LogStore()
         self.logger = logStore
         self.hid = ClassicHIDTransport(logger: logStore)
-        self.ams = BLEAMSTransport(logger: logStore)
         logStore.log(.system, "VolKey PoC initialized (starting Classic BT HID once main RunLoop is active).")
         DispatchQueue.main.async { [weak self] in
             self?.hid.startService()
@@ -49,29 +22,12 @@ final class PoCCoordinator: ObservableObject {
     }
 
     func send(_ command: MediaCommand) {
-        switch activeRoute {
-        case .classicHID:
-            hid.send(command)
-        case .bleAMS:
-            ams.send(command)
-        case .auto:
-            if ams.isReadyToSend && command.amsCommandID != nil {
-                ams.send(command)
-            } else if hid.isReadyToSend {
-                hid.send(command)
-            } else if ams.isReadyToSend {
-                ams.send(command)
-            } else {
-                logger.log(.system, "Not connected yet for '\(command.rawValue)'.")
-            }
-        }
+        hid.send(command)
     }
 
     func shutdown() {
         hotkeys.stop()
         hid.stopService()
-        ams.stopAdvertising()
-        ams.disconnect()
         logger.log(.system, "Clean shutdown complete.")
     }
 }
@@ -99,7 +55,6 @@ struct VolKeyPoCApp: App {
             ContentView(
                 coordinator: coordinator,
                 hid: coordinator.hid,
-                ams: coordinator.ams,
                 hotkeys: coordinator.hotkeys,
                 logger: coordinator.logger
             )

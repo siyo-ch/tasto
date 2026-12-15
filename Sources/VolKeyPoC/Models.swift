@@ -38,27 +38,6 @@ enum MediaCommand: String, CaseIterable, Identifiable {
         case .ejectKeyboardToggle: return 0x80 // Usage 0xB8 Eject
         }
     }
-
-    /// Apple Media Service (AMS) Remote Command ID (9B3C81D8-57B1-4A8A-B8DF-0E56F7CA51C2).
-    var amsCommandID: UInt8? {
-        switch self {
-        case .playPause:           return 0x02 // RemoteCommandIDTogglePlayPause
-        case .nextTrack:           return 0x03 // RemoteCommandIDNextTrack
-        case .previousTrack:       return 0x04 // RemoteCommandIDPreviousTrack
-        case .volumeUp:            return 0x05 // RemoteCommandIDVolumeUp
-        case .volumeDown:          return 0x06 // RemoteCommandIDVolumeDown
-        case .mute, .stop, .ejectKeyboardToggle:
-            return nil
-        }
-    }
-}
-
-enum ActiveTransportRoute: String, CaseIterable, Identifiable {
-    case auto = "Auto (AMS -> HID)"
-    case classicHID = "Classic BT HID"
-    case bleAMS = "BLE AMS"
-
-    var id: String { rawValue }
 }
 
 enum HIDProfileMode: String, CaseIterable, Identifiable {
@@ -127,23 +106,4 @@ struct PairedClassicDevice: Identifiable, Hashable, Codable {
     let name: String
 
     var id: String { address }
-}
-
-struct DiscoveredBLEPeer: Identifiable, Hashable {
-    let identifier: UUID
-    let name: String
-    let rssi: Int
-    let isConnectable: Bool
-    let advertisedServices: [String]
-
-    var id: UUID { identifier }
-}
-
-struct AMSMediaState: Equatable {
-    var playerName: String = "—"
-    var playbackState: String = "—"
-    var volume: Float? = nil
-    var trackTitle: String = "—"
-    var trackArtist: String = "—"
-    var supportedCommands: [String] = []
 }

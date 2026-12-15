@@ -15,7 +15,6 @@ let package = Package(
             path: "Sources/VolKeyPoC",
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),
-                .linkedFramework("CoreBluetooth"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("AppKit")

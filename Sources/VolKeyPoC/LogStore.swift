@@ -5,7 +5,6 @@ import os.log
 enum LogCategory: String {
     case system = "SYS"
     case hid = "HID"
-    case ams = "AMS"
     case hotkey = "KEY"
 }
 
