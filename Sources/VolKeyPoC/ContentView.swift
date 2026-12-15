@@ -38,7 +38,6 @@ struct RemoteDeckView: View {
         let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
         let l10n = L10n(locale: locale)
         let stateAnim = reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange
-        let drawerAnim = reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.drawer
 
         VStack(spacing: VolKeyLayout.sectionGap) {
             headerBar(palette: palette, l10n: l10n)
@@ -50,17 +49,12 @@ struct RemoteDeckView: View {
 
                 if showInspector {
                     inspectorPanel(palette: palette, l10n: l10n)
-                        .transition(
-                            reduceMotion
-                                ? .opacity
-                                : .opacity.combined(with: .scale(scale: 0.98, anchor: .top))
-                        )
                 }
             }
             .padding(.horizontal, VolKeyLayout.outerPadding)
             .padding(.bottom, VolKeyLayout.outerPadding)
         }
-        .frame(width: VolKeyLayout.windowWidth)
+        .frame(width: VolKeyLayout.windowWidth, alignment: .top)
         .padding(.top, surface == .window ? -26 : 0)
         .fixedSize(horizontal: false, vertical: true)
         .background {
@@ -88,13 +82,11 @@ struct RemoteDeckView: View {
         .onDisappear {
             highlightResetTask?.cancel()
         }
-        .animation(drawerAnim, value: showInspector)
         .animation(stateAnim, value: isConnected)
         .animation(stateAnim, value: hid.connectedCount)
         .animation(stateAnim, value: hid.isAnyConnecting)
         .animation(stateAnim, value: coordinator.broadcastToAllConnected)
         .animation(stateAnim, value: coordinator.selectedTargetAddress)
-        .animation(stateAnim, value: hotkeys.isAccessibilityTrusted)
     }
 
     // MARK: - 1. Native Liquid Glass Toolbar Header
