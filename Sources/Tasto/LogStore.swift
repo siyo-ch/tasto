@@ -29,7 +29,7 @@ struct LogEntry: Identifiable {
 final class LogStore: ObservableObject {
     @Published private(set) var entries: [LogEntry] = []
     private let maxEntries = 500
-    private let osLog = Logger(subsystem: "com.volkey.poc", category: "PoC")
+    private let osLog = Logger(subsystem: "com.tasto.app", category: "Tasto")
 
     func log(_ category: LogCategory, _ message: String) {
         let entry = LogEntry(timestamp: Date(), category: category, message: message)

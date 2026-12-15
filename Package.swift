@@ -2,17 +2,17 @@
 import PackageDescription
 
 let package = Package(
-    name: "VolKeyPoC",
+    name: "Tasto",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "VolKeyPoC", targets: ["VolKeyPoC"])
+        .executable(name: "Tasto", targets: ["Tasto"])
     ],
     targets: [
         .executableTarget(
-            name: "VolKeyPoC",
-            path: "Sources/VolKeyPoC",
+            name: "Tasto",
+            path: "Sources/Tasto",
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("ApplicationServices"),

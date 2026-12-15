@@ -47,7 +47,7 @@ struct L10n: Sendable {
     var hideInspectorHelp: String { t("收起设置与日志", "Hide Settings & Logs") }
     var showInspectorHelp: String { t("展开设置与日志", "Show Settings & Logs") }
     var openWindowHelp: String { t("打开独立窗口", "Open Window") }
-    var quitAppHelp: String { t("退出 VolKey", "Quit VolKey") }
+    var quitAppHelp: String { t("退出 Tasto", "Quit Tasto") }
     var addDeviceHelp: String { t("管理设备与蓝牙设置", "Manage Devices & Bluetooth") }
 
     func latencyBadge(_ ms: Double) -> String {
@@ -197,5 +197,5 @@ struct L10n: Sendable {
 
     var hudConnecting: String { t("正在连接…", "Connecting…") }
     var hudDisconnectedTitle: String { t("未连接设备", "No Device Connected") }
-    var hudDisconnectedSubtitle: String { t("请在 VolKey 中选择并连接设备", "Connect a device in VolKey") }
+    var hudDisconnectedSubtitle: String { t("请在 Tasto 中选择并连接设备", "Connect a device in Tasto") }
 }

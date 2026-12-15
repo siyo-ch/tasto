@@ -130,7 +130,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             self.key = key
             self.rawAddress = rawAddress
             self.name = name
-            self.writeQueue = DispatchQueue(label: "com.volkey.hid.write.\(key)", qos: .userInteractive)
+            self.writeQueue = DispatchQueue(label: "com.tasto.hid.write.\(key)", qos: .userInteractive)
         }
     }
 
@@ -179,7 +179,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         Task {
             defer { discovering = false }
             do {
-                pairedDevices = try await Task.detached { try VolKeyEntry.pairedDevices() }.value
+                pairedDevices = try await Task.detached { try TastoEntry.pairedDevices() }.value
                 syncPublishedSnapshots()
             } catch {
                 logger.log(.hid, "Paired device discovery failed: \(error)")
@@ -593,9 +593,9 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
                     [uuid16Elem(0x0011)]
                 ]
             ],
-            "0100 - ServiceName": "VolKey Media Remote",
+            "0100 - ServiceName": "Tasto Media Remote",
             "0101 - ServiceDescription": "Consumer Control Volume & Media Remote",
-            "0102 - ProviderName": "VolKey",
+            "0102 - ProviderName": "Tasto",
             "0200 - HIDDeviceReleaseNumber": uint16Elem(0x0100),
             "0201 - HIDParserVersion": uint16Elem(0x0111),
             "0202 - HIDDeviceSubclass": uint8Elem(profile.hidSubclass),

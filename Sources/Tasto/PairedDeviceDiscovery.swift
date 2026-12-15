@@ -5,7 +5,7 @@ import IOBluetooth
 // the LE state even after a successful Classic connection. Keep enumeration
 // out of the process that owns the channels. Only value types cross the pipe.
 @main
-enum VolKeyEntry {
+enum TastoEntry {
     private static let listArgument = "--list-paired-devices"
 
     @MainActor static func main() throws {
@@ -20,7 +20,7 @@ enum VolKeyEntry {
             try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(peers))
             return
         }
-        VolKeyPoCApp.main()
+        TastoApp.main()
     }
 
     static func pairedDevices() throws -> [PairedClassicDevice] {

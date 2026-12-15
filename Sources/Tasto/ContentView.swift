@@ -13,7 +13,7 @@ private enum InspectorTab: Hashable {
 
 struct RemoteDeckView: View {
     let surface: RemoteSurface
-    @ObservedObject var coordinator: PoCCoordinator
+    @ObservedObject var coordinator: TastoCoordinator
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     @ObservedObject var logger: LogStore
@@ -35,14 +35,14 @@ struct RemoteDeckView: View {
     }
 
     var body: some View {
-        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        let palette = TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
         let l10n = L10n(locale: locale)
-        let stateAnim = reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange
+        let stateAnim = reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange
 
-        VStack(spacing: VolKeyLayout.sectionGap) {
+        VStack(spacing: TastoLayout.sectionGap) {
             headerBar(palette: palette, l10n: l10n)
 
-            VStack(spacing: VolKeyLayout.sectionGap) {
+            VStack(spacing: TastoLayout.sectionGap) {
                 deviceStageCard(palette: palette, l10n: l10n)
                 remoteDeckTray(palette: palette, l10n: l10n)
                 hotkeyDockCard(palette: palette, l10n: l10n)
@@ -51,10 +51,10 @@ struct RemoteDeckView: View {
                     inspectorPanel(palette: palette, l10n: l10n)
                 }
             }
-            .padding(.horizontal, VolKeyLayout.outerPadding)
-            .padding(.bottom, VolKeyLayout.outerPadding)
+            .padding(.horizontal, TastoLayout.outerPadding)
+            .padding(.bottom, TastoLayout.outerPadding)
         }
-        .frame(width: VolKeyLayout.windowWidth, alignment: .top)
+        .frame(width: TastoLayout.windowWidth, alignment: .top)
         .padding(.top, surface == .window ? -26 : 0)
         .fixedSize(horizontal: false, vertical: true)
         .background {
@@ -91,7 +91,7 @@ struct RemoteDeckView: View {
 
     // MARK: - 1. Native Liquid Glass Toolbar Header
 
-    private func headerBar(palette: VolKeyPalette, l10n: L10n) -> some View {
+    private func headerBar(palette: TastoPalette, l10n: L10n) -> some View {
         ZStack {
             if surface == .window {
                 brandLockup(palette: palette)
@@ -104,7 +104,7 @@ struct RemoteDeckView: View {
 
                 Spacer(minLength: 8)
 
-                VolKeyGlassGroup(spacing: 6) {
+                TastoGlassGroup(spacing: 6) {
                     HStack(spacing: 6) {
                         if isConnected, let ms = hid.lastLatencyMs {
                             latencyPill(ms: ms, palette: palette, l10n: l10n)
@@ -142,16 +142,16 @@ struct RemoteDeckView: View {
                     }
                 }
             }
-            .padding(.horizontal, VolKeyLayout.outerPadding)
+            .padding(.horizontal, TastoLayout.outerPadding)
         }
         .frame(height: 44)
         .padding(.top, surface == .window ? 0 : 4)
     }
 
-    private func brandLockup(palette: VolKeyPalette) -> some View {
+    private func brandLockup(palette: TastoPalette) -> some View {
         HStack(spacing: 7) {
-            VolKeyMark(isConnected: isConnected)
-            Text("VolKey")
+            TastoMark(isConnected: isConnected)
+            Text("Tasto")
                 .font(.system(size: 13.5, weight: .semibold))
                 .tracking(-0.1)
                 .foregroundStyle(palette.textPrimary)
@@ -161,7 +161,7 @@ struct RemoteDeckView: View {
     }
 
     /// Single-line native Liquid Glass latency capsule (never wraps in popover or window).
-    private func latencyPill(ms: Double, palette: VolKeyPalette, l10n: L10n) -> some View {
+    private func latencyPill(ms: Double, palette: TastoPalette, l10n: L10n) -> some View {
         Text(l10n.latencyBadge(ms))
             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
             .monospacedDigit()
@@ -170,7 +170,7 @@ struct RemoteDeckView: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 9)
             .frame(height: 26)
-            .volKeyLiquidGlass(
+            .tastoLiquidGlass(
                 in: Capsule(style: .continuous),
                 reduceTransparency: reduceTransparency,
                 fallbackColor: palette.fallbackGlassFill
@@ -179,9 +179,9 @@ struct RemoteDeckView: View {
 
     // MARK: - 2. Device List Card (Apple Find My Layout + Native Liquid Glass Controls)
 
-    private func deviceStageCard(palette: VolKeyPalette, l10n: L10n) -> some View {
+    private func deviceStageCard(palette: TastoPalette, l10n: L10n) -> some View {
         let devices = coordinator.visibleStageDevices
-        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.sectionRadius, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
 
         return VStack(spacing: 4) {
             // Find My section title — no leading green dot
@@ -203,7 +203,7 @@ struct RemoteDeckView: View {
 
                 Spacer(minLength: 4)
 
-                VolKeyGlassGroup(spacing: 6) {
+                TastoGlassGroup(spacing: 6) {
                     HStack(spacing: 6) {
                         if hid.connectedCount >= 2 {
                             Button {
@@ -221,7 +221,7 @@ struct RemoteDeckView: View {
                                 .padding(.horizontal, 10)
                                 .frame(height: 26)
                                 .contentShape(Capsule(style: .continuous))
-                                .volKeyLiquidGlass(
+                                .tastoLiquidGlass(
                                     in: Capsule(style: .continuous),
                                     tint: coordinator.isBroadcastActive ? palette.accentTint.opacity(0.20) : nil,
                                     interactive: true,
@@ -243,10 +243,10 @@ struct RemoteDeckView: View {
 
             if devices.isEmpty {
                 emptyDeviceRow(palette: palette, l10n: l10n)
-                    .padding(.horizontal, VolKeyLayout.trayPadding)
-                    .padding(.bottom, VolKeyLayout.trayPadding)
+                    .padding(.horizontal, TastoLayout.trayPadding)
+                    .padding(.bottom, TastoLayout.trayPadding)
             } else {
-                VolKeyGlassGroup(spacing: 6) {
+                TastoGlassGroup(spacing: 6) {
                     VStack(spacing: 0) {
                         ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
                             let snap = hid.snapshot(for: device.id)
@@ -286,8 +286,8 @@ struct RemoteDeckView: View {
                         }
                     }
                 }
-                .padding(.horizontal, VolKeyLayout.trayPadding)
-                .padding(.bottom, VolKeyLayout.trayPadding)
+                .padding(.horizontal, TastoLayout.trayPadding)
+                .padding(.bottom, TastoLayout.trayPadding)
             }
         }
         .background(shape.fill(palette.sectionFill))
@@ -297,14 +297,14 @@ struct RemoteDeckView: View {
 
     private func addDeviceMenu(
         devices: [PairedClassicDevice],
-        palette: VolKeyPalette,
+        palette: TastoPalette,
         l10n: L10n
     ) -> some View {
         Image(systemName: "plus")
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(palette.textPrimary)
             .frame(width: 26, height: 26)
-            .volKeyLiquidGlass(
+            .tastoLiquidGlass(
                 in: Circle(),
                 interactive: true,
                 reduceTransparency: reduceTransparency,
@@ -352,7 +352,7 @@ struct RemoteDeckView: View {
             .accessibilityLabel(l10n.addDeviceHelp)
     }
 
-    private func emptyDeviceRow(palette: VolKeyPalette, l10n: L10n) -> some View {
+    private func emptyDeviceRow(palette: TastoPalette, l10n: L10n) -> some View {
         HStack(spacing: 12) {
             DeviceGlyph(
                 symbolName: "iphone",
@@ -391,7 +391,7 @@ struct RemoteDeckView: View {
                         .padding(.horizontal, 13)
                         .frame(height: 28)
                         .contentShape(Capsule(style: .continuous))
-                        .volKeyLiquidGlass(
+                        .tastoLiquidGlass(
                             in: Capsule(style: .continuous),
                             tint: palette.accentTint.opacity(0.20),
                             interactive: true,
@@ -412,8 +412,8 @@ struct RemoteDeckView: View {
 
     // MARK: - 3. Native Liquid Glass Remote Control Deck (Concentric 12pt Keys in 20pt Tray)
 
-    private func remoteDeckTray(palette: VolKeyPalette, l10n: L10n) -> some View {
-        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.sectionRadius, style: .continuous)
+    private func remoteDeckTray(palette: TastoPalette, l10n: L10n) -> some View {
+        let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
 
         return VStack(spacing: 8) {
             // Stable target device title (never changes when adjusting volume)
@@ -436,7 +436,7 @@ struct RemoteDeckView: View {
             .padding(.horizontal, 6)
             .padding(.top, 2)
 
-            VolKeyGlassGroup(spacing: 8) {
+            TastoGlassGroup(spacing: 8) {
                 VStack(spacing: 8) {
                     // Row 1: Volume Down | Mute | Volume Up
                     HStack(spacing: 8) {
@@ -512,19 +512,19 @@ struct RemoteDeckView: View {
                 }
             }
         }
-        .padding(VolKeyLayout.trayPadding)
+        .padding(TastoLayout.trayPadding)
         .background(shape.fill(palette.recessedTray))
         .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
     }
 
     // MARK: - 4. Global Shortcut Bar (Native Liquid Glass Keycaps & Switch)
 
-    private func hotkeyDockCard(palette: VolKeyPalette, l10n: L10n) -> some View {
-        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.sectionRadius, style: .continuous)
+    private func hotkeyDockCard(palette: TastoPalette, l10n: L10n) -> some View {
+        let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
 
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
-                VolKeyGlassGroup(spacing: 4) {
+                TastoGlassGroup(spacing: 4) {
                     HStack(spacing: 4) {
                         HStack(spacing: 3) {
                             ForEach(hotkeys.modifier.symbols, id: \.self) { sym in
@@ -601,13 +601,13 @@ struct RemoteDeckView: View {
                 .controlSize(.small)
                 .tint(palette.accentTint)
             }
-            .padding(VolKeyLayout.cardPadding)
+            .padding(TastoLayout.cardPadding)
 
             if !hotkeys.isAccessibilityTrusted {
                 Rectangle()
                     .fill(palette.divider)
                     .frame(height: 0.5)
-                    .padding(.horizontal, VolKeyLayout.cardPadding)
+                    .padding(.horizontal, TastoLayout.cardPadding)
 
                 HStack(spacing: 8) {
                     Image(systemName: "hand.raised")
@@ -633,7 +633,7 @@ struct RemoteDeckView: View {
                             .padding(.horizontal, 10)
                             .frame(height: 24)
                             .contentShape(Capsule(style: .continuous))
-                            .volKeyLiquidGlass(
+                            .tastoLiquidGlass(
                                 in: Capsule(style: .continuous),
                                 interactive: true,
                                 reduceTransparency: reduceTransparency,
@@ -642,7 +642,7 @@ struct RemoteDeckView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(.horizontal, VolKeyLayout.cardPadding)
+                .padding(.horizontal, TastoLayout.cardPadding)
                 .padding(.vertical, 8)
             }
         }
@@ -653,8 +653,8 @@ struct RemoteDeckView: View {
 
     // MARK: - 5. Expandable Preferences & Diagnostics Inspector
 
-    private func inspectorPanel(palette: VolKeyPalette, l10n: L10n) -> some View {
-        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.sectionRadius, style: .continuous)
+    private func inspectorPanel(palette: TastoPalette, l10n: L10n) -> some View {
+        let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
 
         return VStack(spacing: 12) {
             Picker("", selection: $inspectorTab) {
@@ -670,13 +670,13 @@ struct RemoteDeckView: View {
                 logsInspectorContent(palette: palette, l10n: l10n)
             }
         }
-        .padding(VolKeyLayout.cardPadding)
+        .padding(TastoLayout.cardPadding)
         .background(shape.fill(palette.sectionFill))
         .clipShape(shape)
         .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
     }
 
-    private func settingsInspectorContent(palette: VolKeyPalette, l10n: L10n) -> some View {
+    private func settingsInspectorContent(palette: TastoPalette, l10n: L10n) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -702,7 +702,7 @@ struct RemoteDeckView: View {
                         .padding(.horizontal, 9)
                         .frame(height: 24)
                         .contentShape(Capsule(style: .continuous))
-                        .volKeyLiquidGlass(
+                        .tastoLiquidGlass(
                             in: Capsule(style: .continuous),
                             interactive: true,
                             reduceTransparency: reduceTransparency,
@@ -739,7 +739,7 @@ struct RemoteDeckView: View {
                 }
             }
 
-            VolKeyGlassGroup(spacing: 6) {
+            TastoGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
                     inspectorChipButton("keyboard.chevron.compact.down", l10n.chipSoftKeyboard, isEnabled: isConnected, palette: palette) {
                         coordinator.send(.ejectKeyboardToggle, source: .ui)
@@ -768,7 +768,7 @@ struct RemoteDeckView: View {
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: VolKeyLayout.compactRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous)
                     .fill(palette.recessedTray)
             )
         }
@@ -778,7 +778,7 @@ struct RemoteDeckView: View {
         _ symbol: String,
         _ title: String,
         isEnabled: Bool,
-        palette: VolKeyPalette,
+        palette: TastoPalette,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -793,7 +793,7 @@ struct RemoteDeckView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 28)
             .contentShape(Capsule(style: .continuous))
-            .volKeyLiquidGlass(
+            .tastoLiquidGlass(
                 in: Capsule(style: .continuous),
                 interactive: isEnabled,
                 reduceTransparency: reduceTransparency,
@@ -805,7 +805,7 @@ struct RemoteDeckView: View {
         .opacity(isEnabled ? 1.0 : 0.45)
     }
 
-    private func telemetryItem(title: String, value: String, palette: VolKeyPalette) -> some View {
+    private func telemetryItem(title: String, value: String, palette: TastoPalette) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
@@ -819,7 +819,7 @@ struct RemoteDeckView: View {
         }
     }
 
-    private func logsInspectorContent(palette: VolKeyPalette, l10n: L10n) -> some View {
+    private func logsInspectorContent(palette: TastoPalette, l10n: L10n) -> some View {
         VStack(spacing: 8) {
             HStack {
                 Text(l10n.logsHeader)
@@ -868,11 +868,11 @@ struct RemoteDeckView: View {
                 }
                 .frame(height: 146)
                 .background(
-                    RoundedRectangle(cornerRadius: VolKeyLayout.compactRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous)
                         .fill(palette.consoleFill)
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: VolKeyLayout.compactRadius, style: .continuous)
+                    RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
                 )
                 .onChange(of: logger.entries.count) { _, _ in
@@ -913,7 +913,7 @@ private struct FindMyDeviceRow: View {
     let isTargeted: Bool
     let isBroadcast: Bool
     let showTargetBadge: Bool
-    let palette: VolKeyPalette
+    let palette: TastoPalette
     let l10n: L10n
     let reduceMotion: Bool
     let reduceTransparency: Bool
@@ -924,7 +924,7 @@ private struct FindMyDeviceRow: View {
     @State private var isHovered = false
 
     var body: some View {
-        let rowShape = RoundedRectangle(cornerRadius: VolKeyLayout.nestedRadius, style: .continuous)
+        let rowShape = RoundedRectangle(cornerRadius: TastoLayout.nestedRadius, style: .continuous)
 
         HStack(spacing: 12) {
             DeviceGlyph(
@@ -998,8 +998,8 @@ private struct FindMyDeviceRow: View {
             rowShape.fill(rowBackground)
         )
         .onHover { isHovered = $0 }
-        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.hover, value: isHovered)
-        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isTargeted)
+        .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.hover, value: isHovered)
+        .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange, value: isTargeted)
     }
 
     private var rowBackground: Color {
@@ -1019,7 +1019,7 @@ private struct DeviceGlyph: View {
     let isConnected: Bool
     let isConnecting: Bool
     let isTargeted: Bool
-    let palette: VolKeyPalette
+    let palette: TastoPalette
     let reduceMotion: Bool
 
     @State private var pulseDim = false
@@ -1065,7 +1065,7 @@ private struct DeviceGlyph: View {
 private struct ConnectionActionControl: View {
     let isConnected: Bool
     let isConnecting: Bool
-    let palette: VolKeyPalette
+    let palette: TastoPalette
     let l10n: L10n
     let reduceMotion: Bool
     let reduceTransparency: Bool
@@ -1087,7 +1087,7 @@ private struct ConnectionActionControl: View {
                         .opacity(isHovered ? 1 : 0)
                 }
                 .contentShape(Capsule(style: .continuous))
-                .volKeyLiquidGlass(
+                .tastoLiquidGlass(
                     in: Capsule(style: .continuous),
                     tint: (isHovered ? palette.destructive : palette.accentTint).opacity(0.20),
                     interactive: true,
@@ -1097,13 +1097,13 @@ private struct ConnectionActionControl: View {
             }
             .buttonStyle(.plain)
             .onHover { isHovered = $0 }
-            .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.hover, value: isHovered)
+            .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.hover, value: isHovered)
             .accessibilityLabel(isHovered ? l10n.actionDisconnect : l10n.actionConnected)
         } else if isConnecting {
             uniformPillContainer {
                 connectingLabel
             }
-            .volKeyLiquidGlass(
+            .tastoLiquidGlass(
                 in: Capsule(style: .continuous),
                 reduceTransparency: reduceTransparency,
                 fallbackColor: palette.fallbackGlassFill
@@ -1119,7 +1119,7 @@ private struct ConnectionActionControl: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .contentShape(Capsule(style: .continuous))
-                .volKeyLiquidGlass(
+                .tastoLiquidGlass(
                     in: Capsule(style: .continuous),
                     interactive: true,
                     reduceTransparency: reduceTransparency,

@@ -29,6 +29,7 @@ final class GlobalHotkeyMonitor: ObservableObject {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var trustPollTimer: Timer?
+    private var activeObserver: NSObjectProtocol?
 
     /// Thread-safe box accessed from the CGEventTap C callback on the run loop thread.
     final class CallbackContext {
@@ -63,9 +64,26 @@ final class GlobalHotkeyMonitor: ObservableObject {
         self.logger = logger
         self.onCommand = onCommand
         refreshAccessibilityStatus()
+
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.refreshAccessibilityStatus()
+                if self.isAccessibilityTrusted && self.isEnabled && !self.isTapRunning {
+                    self.start()
+                }
+            }
+        }
     }
 
     deinit {
+        if let observer = activeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
         }
@@ -88,9 +106,18 @@ final class GlobalHotkeyMonitor: ObservableObject {
         isAccessibilityTrusted = trusted
         logger.log(.hotkey, "Prompted Accessibility permission -> currently \(trusted ? "GRANTED" : "NOT GRANTED")")
 
-        // Poll briefly so once user flips the switch in System Settings, UI updates automatically
-        trustPollTimer?.invalidate()
-        trustPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] timer in
+        if trusted {
+            if isEnabled && !isTapRunning {
+                start()
+            }
+        } else {
+            startTrustPolling()
+        }
+    }
+
+    private func startTrustPolling() {
+        guard trustPollTimer == nil else { return }
+        trustPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
             Task { @MainActor [weak self] in
                 guard let self else {
                     timer.invalidate()
@@ -115,15 +142,19 @@ final class GlobalHotkeyMonitor: ObservableObject {
     }
 
     func start() {
-        stop()
+        stopTap()
         refreshAccessibilityStatus()
         sharedState.modifier = modifier
 
         guard isAccessibilityTrusted else {
-            logger.log(.hotkey, "Cannot start active CGEventTap without Accessibility permission. Click 'Request Permission' and enable VolKey PoC in Privacy & Security -> Accessibility.")
+            logger.log(.hotkey, "Cannot start active CGEventTap without Accessibility permission. Click 'Grant' and enable Tasto in Privacy & Security -> Accessibility.")
             isTapRunning = false
+            startTrustPolling()
             return
         }
+
+        trustPollTimer?.invalidate()
+        trustPollTimer = nil
 
         // NX_SYSDEFINED = 14 (delivers media / volume keys as NSEvent.subtype == 8)
         let nxSysDefinedType: CGEventType = CGEventType(rawValue: 14) ?? .null
@@ -138,8 +169,9 @@ final class GlobalHotkeyMonitor: ObservableObject {
             callback: Self.eventTapCallback,
             userInfo: userInfo
         ) else {
-            logger.log(.hotkey, "CGEvent.tapCreate returned nil! Check Accessibility permission for VolKey PoC.")
+            logger.log(.hotkey, "CGEvent.tapCreate returned nil! Check Accessibility permission for Tasto.")
             isTapRunning = false
+            startTrustPolling()
             return
         }
 
@@ -157,7 +189,10 @@ final class GlobalHotkeyMonitor: ObservableObject {
     func stop() {
         trustPollTimer?.invalidate()
         trustPollTimer = nil
+        stopTap()
+    }
 
+    private func stopTap() {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
             if let source = runLoopSource {
@@ -202,9 +237,12 @@ final class GlobalHotkeyMonitor: ObservableObject {
             return Unmanaged.passUnretained(event)
         }
 
-        // Check modifier match strictly (union with combinedSessionState so external BT/USB
-        // mechanical keyboards sending media keys on a separate Consumer Control endpoint still match!)
-        let flags = event.flags.union(CGEventSource.flagsState(.combinedSessionState))
+        // Check modifier match strictly (union with combinedSessionState & hidSystemState so
+        // external BT/USB mechanical keyboards sending rotary/media keys on a separate Consumer
+        // Control endpoint still match!)
+        let flags = event.flags
+            .union(CGEventSource.flagsState(.combinedSessionState))
+            .union(CGEventSource.flagsState(.hidSystemState))
         let hasOpt = flags.contains(.maskAlternate)
         let hasCtrl = flags.contains(.maskControl)
         let hasCmd = flags.contains(.maskCommand)
@@ -217,10 +255,6 @@ final class GlobalHotkeyMonitor: ObservableObject {
             modifierMatched = hasCtrl && !hasOpt && !hasCmd
         case .controlOption:
             modifierMatched = hasOpt && hasCtrl && !hasCmd
-        }
-
-        guard modifierMatched else {
-            return Unmanaged.passUnretained(event)
         }
 
         let data1 = nsEvent.data1
@@ -241,6 +275,13 @@ final class GlobalHotkeyMonitor: ObservableObject {
         }
 
         guard let matchedCommand = command else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard modifierMatched else {
+            if keyState == 0x0A && (hasOpt || hasCtrl || hasCmd) {
+                ctx.log("Passed through \(matchedCommand.rawValue) (held: opt=\(hasOpt) ctrl=\(hasCtrl) cmd=\(hasCmd), expected=\(ctx.modifier.rawValue))")
+            }
             return Unmanaged.passUnretained(event)
         }
 

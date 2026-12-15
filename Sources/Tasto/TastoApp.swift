@@ -3,7 +3,7 @@ import AppKit
 import Combine
 
 @MainActor
-final class PoCCoordinator: ObservableObject {
+final class TastoCoordinator: ObservableObject {
     let logger: LogStore
     let hid: ClassicHIDTransport
     let hud = FloatingHUDController()
@@ -44,11 +44,11 @@ final class PoCCoordinator: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var pendingHotkeyCommand: (command: MediaCommand, date: Date)?
 
-    private static let preferredDeviceDefaultsKey = "volkey.preferredDeviceAddress"
-    private static let broadcastDefaultsKey = "volkey.broadcastAllConnected"
-    private static let pinnedDevicesDefaultsKey = "volkey.pinnedDevices"
-    private static let showHUDDefaultsKey = "volkey.showHUD"
-    private static let modifierDefaultsKey = "volkey.hotkeyModifier"
+    private static let preferredDeviceDefaultsKey = "tasto.preferredDeviceAddress"
+    private static let broadcastDefaultsKey = "tasto.broadcastAllConnected"
+    private static let pinnedDevicesDefaultsKey = "tasto.pinnedDevices"
+    private static let showHUDDefaultsKey = "tasto.showHUD"
+    private static let modifierDefaultsKey = "tasto.hotkeyModifier"
 
     // MARK: - Multi-Device Curated Views & Routing
 
@@ -164,7 +164,7 @@ final class PoCCoordinator: ObservableObject {
             self.showHUD = UserDefaults.standard.bool(forKey: Self.showHUDDefaultsKey)
         }
 
-        logStore.log(.system, "VolKey initialized (Multi-Device Classic BT HID ready).")
+        logStore.log(.system, "Tasto initialized (Multi-Device Classic BT HID ready).")
 
         hid.$connectedDevices
             .receive(on: DispatchQueue.main)
@@ -288,7 +288,7 @@ final class PoCCoordinator: ObservableObject {
 }
 
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
-    weak var coordinator: PoCCoordinator?
+    weak var coordinator: TastoCoordinator?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
@@ -306,8 +306,8 @@ private struct MenuBarStatusIcon: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Image(nsImage: VolKeyMenuBarIcon.image(isConnected: hid.isReadyToSend))
-                .accessibilityLabel("VolKey")
+            Image(nsImage: TastoMenuBarIcon.image(isConnected: hid.isReadyToSend))
+                .accessibilityLabel("Tasto")
             if hid.connectedCount >= 2 {
                 Text("\(hid.connectedCount)")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -317,12 +317,12 @@ private struct MenuBarStatusIcon: View {
     }
 }
 
-struct VolKeyPoCApp: App {
+struct TastoApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
-    @StateObject private var coordinator = PoCCoordinator()
+    @StateObject private var coordinator = TastoCoordinator()
 
     var body: some Scene {
-        WindowGroup("VolKey", id: "main") {
+        WindowGroup("Tasto", id: "main") {
             RemoteDeckView(
                 surface: .window,
                 coordinator: coordinator,

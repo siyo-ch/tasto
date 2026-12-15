@@ -3,7 +3,7 @@ import AppKit
 
 // MARK: - Layout & Concentric Radius Tokens (4pt Grid, r = R - p)
 
-enum VolKeyLayout {
+enum TastoLayout {
     static let windowWidth: CGFloat = 344
     static let outerPadding: CGFloat = 12
     static let sectionGap: CGFloat = 12
@@ -22,7 +22,7 @@ enum VolKeyLayout {
 
 // MARK: - Motion Tokens (Apple Fluid Interfaces + Sub-300ms Discipline)
 
-enum VolKeyMotion {
+enum TastoMotion {
     static let pressDown: Animation = .easeOut(duration: 0.12)
     static let pressRelease: Animation = .easeOut(duration: 0.14)
     static let hover: Animation = .easeOut(duration: 0.15)
@@ -37,7 +37,7 @@ enum VolKeyMotion {
 
 // MARK: - Adaptive Design Palette (Machined Graphite + Signal Vermilion)
 
-struct VolKeyPalette {
+struct TastoPalette {
     let colorScheme: ColorScheme
     let reduceTransparency: Bool
 
@@ -174,7 +174,7 @@ struct VolKeyPalette {
 
 // MARK: - Native Apple Liquid Glass Primitives (macOS 26+ with macOS 14–15 Fallback)
 
-struct VolKeyGlassGroup<Content: View>: View {
+struct TastoGlassGroup<Content: View>: View {
     let spacing: CGFloat
     @ViewBuilder let content: () -> Content
 
@@ -198,7 +198,7 @@ extension View {
     /// Applies authentic Apple Liquid Glass (`glassEffect`) on macOS 26+, falling back
     /// cleanly to a crisp frosted surface on macOS 14–15 or when Reduce Transparency is on.
     @ViewBuilder
-    func volKeyLiquidGlass<S: InsettableShape>(
+    func tastoLiquidGlass<S: InsettableShape>(
         in shape: S,
         tint: Color? = nil,
         interactive: Bool = false,
@@ -273,16 +273,16 @@ struct MainWindowConfigurator: NSViewRepresentable {
     }
 }
 
-// MARK: - Brand Mark (Matches VolKey.icon: Alabaster × Mid-Slate × Pure White Volume Tile)
+// MARK: - Brand Mark (Matches Tasto.icon: Alabaster × Mid-Slate × Pure White Volume Tile)
 
-struct VolKeyMark: View {
+struct TastoMark: View {
     let isConnected: Bool
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let palette = VolKeyPalette(colorScheme: colorScheme)
+        let palette = TastoPalette(colorScheme: colorScheme)
 
         ZStack {
             // Alabaster (Light) / Matte Obsidian (Dark) squircle
@@ -299,9 +299,7 @@ struct VolKeyMark: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(
-                            isConnected
-                                ? palette.accentTint.opacity(0.70)
-                                : (palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08)),
+                            palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
                             lineWidth: 0.75
                         )
                 )
@@ -335,14 +333,14 @@ struct VolKeyMark: View {
             }
         }
         .frame(width: 22, height: 22)
-        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isConnected)
+        .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange, value: isConnected)
     }
 }
 
-// MARK: - Menu Bar Template Glyph (1:1 VolKey.icon Squircle Tile with Cutout Track & Solid Level)
+// MARK: - Menu Bar Template Glyph (1:1 Tasto.icon Squircle Tile with Cutout Track & Solid Level)
 
 @MainActor
-enum VolKeyMenuBarIcon {
+enum TastoMenuBarIcon {
     private static let connectedImage: NSImage = render(isConnected: true)
     private static let idleImage: NSImage = render(isConnected: false)
 
@@ -500,9 +498,9 @@ struct LiquidGlassDeckKey: View {
     }
 
     var body: some View {
-        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        let palette = TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
         let activeColor = highlightTint ?? palette.accent
-        let keyShape = RoundedRectangle(cornerRadius: VolKeyLayout.nestedRadius, style: .continuous)
+        let keyShape = RoundedRectangle(cornerRadius: TastoLayout.nestedRadius, style: .continuous)
 
         VStack(spacing: 4) {
             Image(systemName: symbolName)
@@ -529,7 +527,7 @@ struct LiquidGlassDeckKey: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(keyShape)
-        .volKeyLiquidGlass(
+        .tastoLiquidGlass(
             in: keyShape,
             tint: isHighlighted ? (highlightTint ?? palette.accentTint).opacity(0.24) : nil,
             interactive: isEnabled,
@@ -539,10 +537,10 @@ struct LiquidGlassDeckKey: View {
         .opacity(isEnabled ? 1.0 : 0.65)
         .scaleEffect((!reduceMotion && isPressed) ? 0.965 : 1.0)
         .animation(
-            reduceMotion ? VolKeyMotion.reduced : (isPressed ? VolKeyMotion.pressDown : VolKeyMotion.pressRelease),
+            reduceMotion ? TastoMotion.reduced : (isPressed ? TastoMotion.pressDown : TastoMotion.pressRelease),
             value: isPressed
         )
-        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isHighlighted)
+        .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange, value: isHighlighted)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -628,8 +626,8 @@ struct KeycapBadge: View {
     }
 
     var body: some View {
-        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
-        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.compactRadius, style: .continuous)
+        let palette = TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        let shape = RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous)
 
         Group {
             switch content {
@@ -644,7 +642,7 @@ struct KeycapBadge: View {
         .foregroundStyle(isAccent ? palette.accent : palette.textPrimary)
         .padding(.horizontal, 7)
         .frame(minWidth: 26, minHeight: 26)
-        .volKeyLiquidGlass(
+        .tastoLiquidGlass(
             in: shape,
             tint: isAccent ? palette.accentTint.opacity(0.20) : nil,
             interactive: interactive,
@@ -679,7 +677,7 @@ struct GlassIconButton: View {
     }
 
     var body: some View {
-        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        let palette = TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
 
         Button(action: action) {
             Image(systemName: systemName)
@@ -687,7 +685,7 @@ struct GlassIconButton: View {
                 .foregroundStyle(isActive ? palette.accent : palette.textPrimary)
                 .frame(width: 28, height: 28)
                 .contentShape(Circle())
-                .volKeyLiquidGlass(
+                .tastoLiquidGlass(
                     in: Circle(),
                     tint: isActive ? palette.accentTint.opacity(0.20) : nil,
                     interactive: true,
@@ -698,7 +696,7 @@ struct GlassIconButton: View {
         .buttonStyle(.plain)
         .help(helpText)
         .accessibilityLabel(helpText)
-        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isActive)
+        .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange, value: isActive)
     }
 }
 
@@ -718,7 +716,7 @@ struct AcousticPulseStrip: View {
     private let barCount = 15
 
     var body: some View {
-        let palette = VolKeyPalette(colorScheme: colorScheme)
+        let palette = TastoPalette(colorScheme: colorScheme)
 
         HStack(spacing: 3) {
             ForEach(0..<barCount, id: \.self) { index in
@@ -727,12 +725,12 @@ struct AcousticPulseStrip: View {
                     .frame(width: 2.5, height: barHeight(index: index))
                     .animation(
                         reduceMotion
-                            ? VolKeyMotion.reduced
+                            ? TastoMotion.reduced
                             : .spring(response: 0.22, dampingFraction: 0.82)
                                 .delay(barDelay(index: index)),
                         value: pulseActive
                     )
-                    .animation(VolKeyMotion.stateChange, value: isConnected)
+                    .animation(TastoMotion.stateChange, value: isConnected)
             }
         }
         .frame(height: 16)
@@ -779,7 +777,7 @@ struct AcousticPulseStrip: View {
         }
     }
 
-    private func barColor(index: Int, palette: VolKeyPalette) -> Color {
+    private func barColor(index: Int, palette: TastoPalette) -> Color {
         if pulseActive {
             if activeDirection == .mute {
                 return palette.destructive.opacity(0.84)

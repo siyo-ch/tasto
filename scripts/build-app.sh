@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="VolKeyPoC"
+APP_NAME="Tasto"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
 CONFIG="${1:-debug}"
@@ -17,7 +17,7 @@ if [[ ! -f "$BIN_PATH" ]]; then
   exit 1
 fi
 
-echo "==> Packaging ${APP_BUNDLE} (unsandboxed local PoC)..."
+echo "==> Packaging ${APP_BUNDLE}..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
@@ -25,14 +25,14 @@ mkdir -p "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 mkdir -p "$APP_BUNDLE/Contents/Resources/en.lproj" "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj"
-if [[ -d "$ROOT_DIR/Resources/VolKey.icon" ]]; then
-  echo "==> Compiling Icon Composer bundle (Resources/VolKey.icon -> Assets.car + VolKey.icns)..."
-  xcrun actool "$ROOT_DIR/Resources/VolKey.icon" \
+if [[ -d "$ROOT_DIR/Resources/Tasto.icon" ]]; then
+  echo "==> Compiling Icon Composer bundle (Resources/Tasto.icon -> Assets.car + Tasto.icns)..."
+  xcrun actool "$ROOT_DIR/Resources/Tasto.icon" \
     --compile "$APP_BUNDLE/Contents/Resources" \
     --output-format human-readable-text \
     --notices --warnings --errors \
     --output-partial-info-plist "$BUILD_DIR/icon-partial-info.plist" \
-    --app-icon VolKey \
+    --app-icon Tasto \
     --include-all-app-icons \
     --enable-on-demand-resources NO \
     --development-region en \
@@ -45,7 +45,7 @@ chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
 # Prefer a valid local Apple Development identity so macOS TCC remembers
 # Accessibility & Bluetooth permissions across rebuilds; fall back to ad-hoc.
-SIGN_IDENTITY="${VOLKEY_SIGN_IDENTITY:-}"
+SIGN_IDENTITY="${TASTO_SIGN_IDENTITY:-}"
 if [[ -z "$SIGN_IDENTITY" ]]; then
   SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
     | grep 'Apple Development:' \

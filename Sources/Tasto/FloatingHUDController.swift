@@ -88,14 +88,14 @@ final class FloatingHUDController {
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         hudPanel.orderFrontRegardless()
-        withAnimation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.hudEnter) {
+        withAnimation(reduceMotion ? TastoMotion.reduced : TastoMotion.hudEnter) {
             model.isVisible = true
         }
 
         let hideTask = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            withAnimation(reduce ? VolKeyMotion.reduced : VolKeyMotion.hudExit) {
+            withAnimation(reduce ? TastoMotion.reduced : TastoMotion.hudExit) {
                 self.model.isVisible = false
             }
             let outTask = DispatchWorkItem { [weak self] in
@@ -168,11 +168,11 @@ private struct FloatingHUDView: View {
     @State private var kickResetTask: Task<Void, Never>?
 
     var body: some View {
-        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        let palette = TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
         let accent = toneColor(palette)
 
         ZStack {
-            VolKeyGlassGroup(spacing: 8) {
+            TastoGlassGroup(spacing: 8) {
                 HStack(spacing: 12) {
                     // Clean bare icon (no circular frame around the glyph)
                     Image(systemName: model.symbolName)
@@ -210,7 +210,7 @@ private struct FloatingHUDView: View {
                 }
                 .padding(.horizontal, 16)
                 .frame(width: 260, height: 54)
-                .volKeyLiquidGlass(
+                .tastoLiquidGlass(
                     in: Capsule(style: .continuous),
                     reduceTransparency: reduceTransparency,
                     fallbackColor: palette.hudFallbackFill
@@ -241,7 +241,7 @@ private struct FloatingHUDView: View {
         }
     }
 
-    private func toneColor(_ palette: VolKeyPalette) -> Color {
+    private func toneColor(_ palette: TastoPalette) -> Color {
         switch model.tone {
         case .active: return palette.accent
         case .mute: return palette.destructive
