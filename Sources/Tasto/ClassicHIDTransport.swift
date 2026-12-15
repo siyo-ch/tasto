@@ -12,6 +12,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     @Published private(set) var hasCheckedBluetooth: Bool = false
     @Published private(set) var currentClassOfDevice: UInt32 = 0
     @Published private(set) var pairedDevices: [PairedClassicDevice] = []
+    @Published private(set) var isRefreshingDevices = false
+    @Published private(set) var lastRefreshDate: Date?
 
     /// Per-device live connection snapshots keyed by normalized address.
     @Published private(set) var sessionSnapshots: [String: DeviceSessionSnapshot] = [:]
@@ -138,7 +140,6 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     private var sdpRecord: IOBluetoothSDPServiceRecord?
     private var incomingControlNotification: IOBluetoothUserNotification?
     private var incomingInterruptNotification: IOBluetoothUserNotification?
-    private var discovering = false
     private var codRefreshTimer: Timer?
     private var originalClassOfDevice: UInt32 = 0
 
@@ -173,14 +174,20 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         }
     }
 
-    func refreshPairedDevices() {
-        guard !discovering else { return }
-        discovering = true
+    func refreshPairedDevices(logResult: Bool = false) {
+        refreshHostInfo()
+        guard !isRefreshingDevices else { return }
+        isRefreshingDevices = true
         Task {
-            defer { discovering = false }
+            defer { isRefreshingDevices = false }
             do {
-                pairedDevices = try await Task.detached { try TastoEntry.pairedDevices() }.value
+                let devices = try await Task.detached { try TastoEntry.pairedDevices() }.value
+                pairedDevices = devices
+                lastRefreshDate = Date()
                 syncPublishedSnapshots()
+                if logResult {
+                    logger.log(.hid, "Refreshed paired Bluetooth devices (\(devices.count) found).")
+                }
             } catch {
                 logger.log(.hid, "Paired device discovery failed: \(error)")
             }

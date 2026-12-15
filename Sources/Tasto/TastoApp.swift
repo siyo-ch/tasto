@@ -274,8 +274,36 @@ final class TastoCoordinator: ObservableObject {
     }
 
     func openBluetoothSettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
-            NSWorkspace.shared.open(url)
+        logger.log(.system, "Opening macOS Bluetooth Settings…")
+        let candidates = [
+            "x-apple.systempreferences:com.apple.BluetoothSettings",
+            "x-apple.systempreferences:com.apple.preferences.Bluetooth"
+        ]
+        openSystemSettings(urls: candidates)
+    }
+
+    private func openSystemSettings(urls: [String], index: Int = 0) {
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+
+        guard index < urls.count, let url = URL(string: urls[index]) else {
+            let fallbackApp = URL(fileURLWithPath: "/System/Applications/System Settings.app")
+            NSWorkspace.shared.openApplication(at: fallbackApp, configuration: config) { [weak self] _, error in
+                if let error {
+                    Task { @MainActor in
+                        self?.logger.log(.system, "Failed to open System Settings: \(error.localizedDescription)")
+                    }
+                }
+            }
+            return
+        }
+
+        NSWorkspace.shared.open(url, configuration: config) { [weak self] _, error in
+            guard let error else { return }
+            Task { @MainActor in
+                self?.logger.log(.system, "Settings URL failed (\(urls[index])): \(error.localizedDescription)")
+                self?.openSystemSettings(urls: urls, index: index + 1)
+            }
         }
     }
 

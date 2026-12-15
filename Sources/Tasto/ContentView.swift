@@ -29,6 +29,10 @@ struct RemoteDeckView: View {
     @State private var highlightedCommand: MediaCommand?
     @State private var highlightResetTask: Task<Void, Never>?
     @State private var copiedLogsRecently = false
+    @State private var keyboardSentRecently = false
+    @State private var refreshedRecently = false
+    @State private var bluetoothOpenedRecently = false
+    @State private var chipFeedbackResetTask: Task<Void, Never>?
 
     private var isConnected: Bool {
         hid.isReadyToSend
@@ -66,12 +70,14 @@ struct RemoteDeckView: View {
                     palette.windowTint
                     MainWindowConfigurator()
                 }
+                .allowsHitTesting(false)
                 .ignoresSafeArea()
             } else {
                 ZStack {
                     VisualEffectBackdrop(material: .popover, blendingMode: .behindWindow)
                     palette.windowTint
                 }
+                .allowsHitTesting(false)
                 .ignoresSafeArea()
             }
         }
@@ -79,8 +85,14 @@ struct RemoteDeckView: View {
             guard let feedback = coordinator.lastFeedback else { return }
             triggerCommandHighlight(feedback.command)
         }
+        .onChange(of: hid.isRefreshingDevices) { wasRefreshing, isRefreshing in
+            if wasRefreshing && !isRefreshing && showInspector {
+                flashChipFeedback(.refresh, duration: 1.1)
+            }
+        }
         .onDisappear {
             highlightResetTask?.cancel()
+            chipFeedbackResetTask?.cancel()
         }
         .animation(stateAnim, value: isConnected)
         .animation(stateAnim, value: hid.connectedCount)
@@ -292,7 +304,7 @@ struct RemoteDeckView: View {
         }
         .background(shape.fill(palette.sectionFill))
         .clipShape(shape)
-        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
+        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
 
     private func addDeviceMenu(
@@ -300,56 +312,60 @@ struct RemoteDeckView: View {
         palette: TastoPalette,
         l10n: L10n
     ) -> some View {
-        Image(systemName: "plus")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(palette.textPrimary)
-            .frame(width: 26, height: 26)
-            .tastoLiquidGlass(
-                in: Circle(),
-                interactive: true,
-                reduceTransparency: reduceTransparency,
-                fallbackColor: palette.fallbackGlassFill
-            )
-            .overlay {
-                Menu {
-                    if !coordinator.otherPairedDevices.isEmpty {
-                        Section(l10n.menuOtherPairedSection) {
-                            ForEach(coordinator.otherPairedDevices) { dev in
-                                Button {
-                                    coordinator.connect(device: dev)
-                                } label: {
-                                    Label(dev.name, systemImage: dev.symbolName)
-                                }
-                            }
-                        }
-                        Divider()
+        NativePopupMenuButton(
+            entries: {
+                var items: [NativeMenuEntry] = []
+
+                if !coordinator.otherPairedDevices.isEmpty {
+                    items.append(.sectionHeader(l10n.menuOtherPairedSection))
+                    for dev in coordinator.otherPairedDevices {
+                        items.append(.item(title: dev.name, symbolName: dev.symbolName) {
+                            coordinator.connect(device: dev)
+                        })
                     }
-                    if devices.count >= 2 && hid.connectedCount < devices.count {
-                        Button(l10n.menuConnectAll) {
-                            coordinator.connectAllVisibleDevices()
-                        }
-                    }
-                    if hid.connectedCount >= 2 {
-                        Button(l10n.menuDisconnectAll) {
-                            hid.disconnectAll()
-                        }
-                        Divider()
-                    }
-                    Button(l10n.menuRefreshDevices) {
-                        hid.refreshPairedDevices()
-                    }
-                    Button(l10n.menuOpenBluetoothSettings) {
-                        coordinator.openBluetoothSettings()
-                    }
-                } label: {
-                    Color.clear.contentShape(Circle())
+                    items.append(.separator)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .opacity(0.02)
-            }
-            .help(l10n.addDeviceHelp)
-            .accessibilityLabel(l10n.addDeviceHelp)
+
+                var hasBatchActions = false
+                if devices.count >= 2 && hid.connectedCount < devices.count {
+                    items.append(.item(title: l10n.menuConnectAll, symbolName: "link") {
+                        coordinator.connectAllVisibleDevices()
+                    })
+                    hasBatchActions = true
+                }
+                if hid.connectedCount >= 2 {
+                    items.append(.item(title: l10n.menuDisconnectAll, symbolName: "xmark.circle") {
+                        hid.disconnectAll()
+                    })
+                    hasBatchActions = true
+                }
+                if hasBatchActions {
+                    items.append(.separator)
+                }
+
+                items.append(.item(title: l10n.menuRefreshDevices, symbolName: "arrow.clockwise") {
+                    hid.refreshPairedDevices(logResult: true)
+                })
+                items.append(.item(title: l10n.menuOpenBluetoothSettings, symbolName: "gear") {
+                    coordinator.openBluetoothSettings()
+                })
+                return items
+            },
+            helpText: l10n.addDeviceHelp,
+            accessibilityLabelText: l10n.addDeviceHelp
+        ) {
+            Image(systemName: "plus")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(palette.textPrimary)
+                .frame(width: 26, height: 26)
+                .contentShape(Circle())
+                .tastoLiquidGlass(
+                    in: Circle(),
+                    interactive: true,
+                    reduceTransparency: reduceTransparency,
+                    fallbackColor: palette.fallbackGlassFill
+                )
+        }
     }
 
     private func emptyDeviceRow(palette: TastoPalette, l10n: L10n) -> some View {
@@ -514,7 +530,7 @@ struct RemoteDeckView: View {
         }
         .padding(TastoLayout.trayPadding)
         .background(shape.fill(palette.recessedTray))
-        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
+        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
 
     // MARK: - 4. Global Shortcut Bar (Native Liquid Glass Keycaps & Switch)
@@ -526,37 +542,31 @@ struct RemoteDeckView: View {
             HStack(spacing: 10) {
                 TastoGlassGroup(spacing: 4) {
                     HStack(spacing: 4) {
-                        HStack(spacing: 3) {
-                            ForEach(hotkeys.modifier.symbols, id: \.self) { sym in
-                                KeycapBadge(
-                                    sym,
-                                    isAccent: hotkeys.isEnabled && hotkeys.isAccessibilityTrusted,
-                                    interactive: true
-                                )
-                            }
-                        }
-                        .overlay {
-                            Menu {
-                                ForEach(HotkeyModifier.allCases) { mod in
-                                    Button {
+                        NativePopupMenuButton(
+                            entries: {
+                                HotkeyModifier.allCases.map { mod in
+                                    .item(
+                                        title: mod.rawValue,
+                                        isChecked: hotkeys.modifier == mod
+                                    ) {
                                         hotkeys.modifier = mod
-                                    } label: {
-                                        HStack {
-                                            Text(mod.rawValue)
-                                            if hotkeys.modifier == mod {
-                                                Image(systemName: "checkmark")
-                                            }
-                                        }
                                     }
                                 }
-                            } label: {
-                                Color.clear.contentShape(Rectangle())
+                            },
+                            helpText: l10n.hotkeyModifierHelp,
+                            accessibilityLabelText: l10n.hotkeyModifierHelp
+                        ) {
+                            HStack(spacing: 3) {
+                                ForEach(hotkeys.modifier.symbols, id: \.self) { sym in
+                                    KeycapBadge(
+                                        sym,
+                                        isAccent: hotkeys.isEnabled && hotkeys.isAccessibilityTrusted,
+                                        interactive: true
+                                    )
+                                }
                             }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .opacity(0.02)
+                            .contentShape(RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous))
                         }
-                        .help(l10n.hotkeyModifierHelp)
 
                         Text("+")
                             .font(.system(size: 10.5, weight: .semibold))
@@ -648,7 +658,7 @@ struct RemoteDeckView: View {
         }
         .background(shape.fill(palette.sectionFill))
         .clipShape(shape)
-        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
+        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
 
     // MARK: - 5. Expandable Preferences & Diagnostics Inspector
@@ -673,7 +683,7 @@ struct RemoteDeckView: View {
         .padding(TastoLayout.cardPadding)
         .background(shape.fill(palette.sectionFill))
         .clipShape(shape)
-        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
+        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
 
     private func settingsInspectorContent(palette: TastoPalette, l10n: L10n) -> some View {
@@ -741,15 +751,42 @@ struct RemoteDeckView: View {
 
             TastoGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
-                    inspectorChipButton("keyboard.chevron.compact.down", l10n.chipSoftKeyboard, isEnabled: isConnected, palette: palette) {
+                    inspectorChipButton(
+                        keyboardSentRecently ? "checkmark" : "keyboard.chevron.compact.down",
+                        keyboardSentRecently ? l10n.chipSoftKeyboardSent : l10n.chipSoftKeyboard,
+                        isEnabled: isConnected,
+                        isHighlighted: keyboardSentRecently,
+                        help: isConnected ? l10n.chipSoftKeyboardHelp : l10n.chipSoftKeyboardDisabledHelp,
+                        palette: palette
+                    ) {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
                         coordinator.send(.ejectKeyboardToggle, source: .ui)
+                        flashChipFeedback(.keyboard, duration: 0.9)
                     }
 
-                    inspectorChipButton("arrow.clockwise", l10n.chipRefresh, isEnabled: true, palette: palette) {
-                        hid.refreshPairedDevices()
+                    inspectorChipButton(
+                        refreshedRecently ? "checkmark" : "arrow.clockwise",
+                        refreshedRecently ? l10n.chipRefreshed : l10n.chipRefresh,
+                        isEnabled: !hid.isRefreshingDevices,
+                        isHighlighted: refreshedRecently,
+                        isSpinning: hid.isRefreshingDevices,
+                        help: l10n.chipRefreshHelp,
+                        palette: palette
+                    ) {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+                        hid.refreshPairedDevices(logResult: true)
                     }
 
-                    inspectorChipButton("dot.radiowaves.left.and.right", l10n.chipBluetooth, isEnabled: true, palette: palette) {
+                    inspectorChipButton(
+                        "dot.radiowaves.left.and.right",
+                        l10n.chipBluetooth,
+                        isEnabled: true,
+                        isHighlighted: bluetoothOpenedRecently,
+                        help: l10n.chipBluetoothHelp,
+                        palette: palette
+                    ) {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+                        flashChipFeedback(.bluetooth, duration: 0.5)
                         coordinator.openBluetoothSettings()
                     }
                 }
@@ -778,6 +815,9 @@ struct RemoteDeckView: View {
         _ symbol: String,
         _ title: String,
         isEnabled: Bool,
+        isHighlighted: Bool = false,
+        isSpinning: Bool = false,
+        help: String,
         palette: TastoPalette,
         action: @escaping () -> Void
     ) -> some View {
@@ -785,24 +825,39 @@ struct RemoteDeckView: View {
             HStack(spacing: 4) {
                 Image(systemName: symbol)
                     .font(.system(size: 10, weight: .semibold))
+                    .rotationEffect(.degrees(isSpinning ? 360 : 0))
+                    .animation(
+                        isSpinning && !reduceMotion
+                            ? .linear(duration: 0.7).repeatForever(autoreverses: false)
+                            : .default,
+                        value: isSpinning
+                    )
                 Text(title)
                     .font(.system(size: 10.5, weight: .medium))
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .foregroundStyle(palette.textPrimary)
+            .foregroundStyle(
+                isHighlighted
+                    ? palette.accent
+                    : (isEnabled ? palette.textPrimary : palette.textTertiary.opacity(0.65))
+            )
             .frame(maxWidth: .infinity)
             .frame(height: 28)
             .contentShape(Capsule(style: .continuous))
             .tastoLiquidGlass(
                 in: Capsule(style: .continuous),
+                tint: isHighlighted ? palette.accentTint.opacity(0.20) : nil,
                 interactive: isEnabled,
                 reduceTransparency: reduceTransparency,
-                fallbackColor: palette.fallbackGlassFill
+                fallbackColor: isHighlighted ? palette.accentSoftFill : palette.fallbackGlassFill
             )
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1.0 : 0.45)
+        .opacity(isEnabled ? 1.0 : 0.65)
+        .help(help)
+        .accessibilityLabel(title)
     }
 
     private func telemetryItem(title: String, value: String, palette: TastoPalette) -> some View {
@@ -889,6 +944,27 @@ struct RemoteDeckView: View {
         case .system: return Color(red: 0.62, green: 0.68, blue: 0.78)
         case .hid: return Color(red: 0.48, green: 0.77, blue: 0.51)
         case .hotkey: return Color(red: 0.92, green: 0.72, blue: 0.28)
+        }
+    }
+
+    private enum ChipFeedbackKind {
+        case keyboard
+        case refresh
+        case bluetooth
+    }
+
+    private func flashChipFeedback(_ kind: ChipFeedbackKind, duration: Double) {
+        chipFeedbackResetTask?.cancel()
+        keyboardSentRecently = (kind == .keyboard)
+        refreshedRecently = (kind == .refresh)
+        bluetoothOpenedRecently = (kind == .bluetooth)
+
+        chipFeedbackResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            keyboardSentRecently = false
+            refreshedRecently = false
+            bluetoothOpenedRecently = false
         }
     }
 

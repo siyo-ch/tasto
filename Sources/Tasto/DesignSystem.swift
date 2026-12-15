@@ -246,9 +246,13 @@ struct VisualEffectBackdrop: NSViewRepresentable {
     }
 }
 
+private final class NonHitTestingView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 struct MainWindowConfigurator: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+        let view = NonHitTestingView()
         DispatchQueue.main.async {
             configure(window: view.window)
         }
@@ -814,5 +818,125 @@ struct AcousticPulseStrip: View {
             return abs(Double(index) - mid) * step
         case .mute: return 0
         }
+    }
+}
+
+// MARK: - Native AppKit Popup Menu Button (Reliable Hit-Testing + Liquid Glass Preserved)
+
+enum NativeMenuEntry {
+    case sectionHeader(String)
+    case item(
+        title: String,
+        symbolName: String? = nil,
+        isChecked: Bool = false,
+        isEnabled: Bool = true,
+        action: @MainActor () -> Void
+    )
+    case separator
+}
+
+@MainActor
+private final class NativeMenuActionProxy: NSObject {
+    let action: @MainActor () -> Void
+
+    init(action: @escaping @MainActor () -> Void) {
+        self.action = action
+    }
+
+    @objc func invoke(_ sender: Any?) {
+        action()
+    }
+}
+
+private final class FlippedMenuAnchorView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+@MainActor
+private final class NativeMenuPresenter: ObservableObject {
+    weak var anchorView: NSView?
+    private var activeProxies: [NativeMenuActionProxy] = []
+    private var activeMenu: NSMenu?
+
+    func showMenu(entries: [NativeMenuEntry]) {
+        guard let anchor = anchorView, anchor.window != nil else { return }
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        var proxies: [NativeMenuActionProxy] = []
+
+        for entry in entries {
+            switch entry {
+            case .sectionHeader(let title):
+                menu.addItem(NSMenuItem.sectionHeader(title: title))
+            case .separator:
+                menu.addItem(.separator())
+            case .item(let title, let symbolName, let isChecked, let isEnabled, let action):
+                let proxy = NativeMenuActionProxy(action: action)
+                proxies.append(proxy)
+
+                let item = NSMenuItem(
+                    title: title,
+                    action: #selector(NativeMenuActionProxy.invoke(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = proxy
+                item.isEnabled = isEnabled
+                item.state = isChecked ? .on : .off
+                if let symbolName,
+                   let img = NSImage(systemSymbolName: symbolName, accessibilityDescription: title) {
+                    img.isTemplate = true
+                    item.image = img
+                }
+                menu.addItem(item)
+            }
+        }
+
+        activeProxies = proxies
+        activeMenu = menu
+
+        let origin = NSPoint(x: 0, y: anchor.bounds.maxY + 4)
+        menu.popUp(positioning: nil, at: origin, in: anchor)
+    }
+}
+
+private struct MenuAnchorRepresentable: NSViewRepresentable {
+    let presenter: NativeMenuPresenter
+
+    func makeNSView(context: Context) -> NSView {
+        let view = FlippedMenuAnchorView()
+        presenter.anchorView = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        presenter.anchorView = nsView
+    }
+}
+
+/// Real SwiftUI Button preserving interactive Liquid Glass visuals while presenting
+/// a native macOS NSMenu directly below the trigger (avoids SwiftUI borderless Menu hit-test bugs).
+struct NativePopupMenuButton<Label: View>: View {
+    let entries: () -> [NativeMenuEntry]
+    let helpText: String
+    let accessibilityLabelText: String
+    @ViewBuilder let label: () -> Label
+
+    @StateObject private var presenter = NativeMenuPresenter()
+
+    var body: some View {
+        Button {
+            presenter.showMenu(entries: entries())
+        } label: {
+            label()
+        }
+        .buttonStyle(.plain)
+        .background(
+            MenuAnchorRepresentable(presenter: presenter)
+                .allowsHitTesting(false)
+        )
+        .help(helpText)
+        .accessibilityLabel(accessibilityLabelText)
     }
 }

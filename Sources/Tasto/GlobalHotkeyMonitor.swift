@@ -136,8 +136,18 @@ final class GlobalHotkeyMonitor: ObservableObject {
     }
 
     func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
+        logger.log(.hotkey, "Opening System Settings -> Privacy & Security -> Accessibility…")
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else {
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.open(url, configuration: config) { [weak self] _, error in
+            if let error {
+                Task { @MainActor in
+                    self?.logger.log(.hotkey, "Failed to open Accessibility Settings: \(error.localizedDescription)")
+                }
+            }
         }
     }
 

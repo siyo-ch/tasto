@@ -185,8 +185,22 @@ struct L10n: Sendable {
     var hidProfileKeyboard: String { t("键盘 CoD", "Keyboard CoD") }
 
     var chipSoftKeyboard: String { t("软键盘", "Keyboard") }
+    var chipSoftKeyboardSent: String { t("已发送", "Sent") }
+    var chipSoftKeyboardHelp: String {
+        t("向已连接设备发送软键盘显示/隐藏指令（iOS/iPadOS）", "Toggle on-screen keyboard on the connected iOS/iPadOS device")
+    }
+    var chipSoftKeyboardDisabledHelp: String {
+        t("请先连接一台设备后再切换软键盘", "Connect a device first to toggle its on-screen keyboard")
+    }
     var chipRefresh: String { t("刷新设备", "Refresh") }
+    var chipRefreshed: String { t("已刷新", "Updated") }
+    var chipRefreshHelp: String {
+        t("重新扫描已配对的经典蓝牙设备与本机状态", "Rescan paired Classic Bluetooth devices and host status")
+    }
     var chipBluetooth: String { t("蓝牙设置", "Bluetooth") }
+    var chipBluetoothHelp: String {
+        t("打开 macOS 系统蓝牙设置以配对新设备", "Open macOS Bluetooth Settings to pair a new device")
+    }
 
     var logsHeader: String { t("实时蓝牙与快捷键事件", "Bluetooth & Shortcut Events") }
     var logsCopy: String { t("复制", "Copy") }
