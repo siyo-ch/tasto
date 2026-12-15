@@ -18,10 +18,48 @@ enum MediaCommand: String, CaseIterable, Identifiable {
         case .volumeDown: return "speaker.wave.1.fill"
         case .mute: return "speaker.slash.fill"
         case .playPause: return "playpause.fill"
-        case .nextTrack: return "forward.end.fill"
-        case .previousTrack: return "backward.end.fill"
+        case .nextTrack: return "forward.fill"
+        case .previousTrack: return "backward.fill"
         case .stop: return "stop.fill"
         case .ejectKeyboardToggle: return "keyboard.chevron.compact.down"
+        }
+    }
+
+    var shortLabel: String {
+        L10n().commandLabel(self)
+    }
+
+    var hudTitle: String {
+        L10n().commandHUDTitle(self)
+    }
+
+    var monoReadout: String {
+        switch self {
+        case .volumeUp: return "VOL +"
+        case .volumeDown: return "VOL −"
+        case .mute: return "MUTE"
+        case .playPause: return "PLAY / PAUSE"
+        case .nextTrack: return "NEXT TRACK"
+        case .previousTrack: return "PREV TRACK"
+        case .stop: return "STOP"
+        case .ejectKeyboardToggle: return "EJECT KB"
+        }
+    }
+
+    enum PulseDirection {
+        case up, down, center, mute
+    }
+
+    var pulseDirection: PulseDirection {
+        switch self {
+        case .volumeUp, .nextTrack:
+            return .up
+        case .volumeDown, .previousTrack:
+            return .down
+        case .mute, .stop:
+            return .mute
+        case .playPause, .ejectKeyboardToggle:
+            return .center
         }
     }
 
@@ -99,11 +137,120 @@ enum HotkeyModifier: String, CaseIterable, Identifiable {
     case controlOption = "Control + Option (⌃⌥)"
 
     var id: String { rawValue }
+
+    var symbols: [String] {
+        switch self {
+        case .option: return ["⌥"]
+        case .control: return ["⌃"]
+        case .controlOption: return ["⌃", "⌥"]
+        }
+    }
+
+    var compactName: String {
+        switch self {
+        case .option: return "Option"
+        case .control: return "Control"
+        case .controlOption: return "Ctrl + Opt"
+        }
+    }
 }
 
 struct PairedClassicDevice: Identifiable, Hashable, Codable {
     let address: String
     let name: String
 
+    var id: String { Self.normalizeAddress(address) }
+
+    static func normalizeAddress(_ address: String) -> String {
+        address.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: ":", with: "-")
+    }
+
+    var isLikelyMediaTarget: Bool {
+        let lower = name.lowercased()
+        let keywords = [
+            "iphone", "ipad", "phone", "tablet", "android",
+            "pixel", "galaxy", "xiaomi", "redmi", "huawei",
+            "honor", "oppo", "vivo", "oneplus", "apple tv", "appletv"
+        ]
+        return keywords.contains { lower.contains($0) }
+    }
+
+    var symbolName: String {
+        let lower = name.lowercased()
+        if lower.contains("watch") {
+            return "applewatch"
+        }
+        if lower.contains("iphone") || lower.contains("phone") {
+            return "iphone"
+        }
+        if lower.contains("ipad") || lower.contains("pad") || lower.contains("tablet") {
+            return "ipad"
+        }
+        if lower.contains("book") || lower.contains("mac") || lower.contains("laptop") {
+            return "laptopcomputer"
+        }
+        if lower.contains("tv") {
+            return "appletv.fill"
+        }
+        if lower.contains("airpods") || lower.contains("pods") || lower.contains("buds") {
+            return "airpodspro"
+        }
+        if lower.contains("headphone") || lower.contains("beats") || lower.contains("sony") || lower.contains("bose") {
+            return "headphones"
+        }
+        if lower.contains("speaker") || lower.contains("homepod") || lower.contains("marshall") || lower.contains("jbl") {
+            return "hifispeaker.fill"
+        }
+        return "iphone.radiowaves.left.and.right"
+    }
+}
+
+enum DeviceConnectionState: Equatable {
+    case disconnected
+    case connecting
+    case connected
+    case failed(String)
+
+    var isConnected: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+
+    var isConnecting: Bool {
+        if case .connecting = self { return true }
+        return false
+    }
+
+    var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+}
+
+struct DeviceSessionSnapshot: Equatable, Identifiable {
+    let address: String
+    let name: String
+    let state: DeviceConnectionState
+    let lastLatencyMs: Double?
+
     var id: String { address }
+}
+
+enum ControlTargetMode: Equatable {
+    case single(String) // normalized address
+    case allConnected
+}
+
+enum CommandSource {
+    case ui
+    case hotkey
+}
+
+struct CommandFeedback: Equatable, Identifiable {
+    let id = UUID()
+    let command: MediaCommand
+    let source: CommandSource
+    let timestamp = Date()
 }

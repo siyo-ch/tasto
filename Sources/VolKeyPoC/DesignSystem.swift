@@ -1,0 +1,691 @@
+import SwiftUI
+import AppKit
+
+// MARK: - Layout & Concentric Radius Tokens (4pt Grid, r = R - p)
+
+enum VolKeyLayout {
+    static let windowWidth: CGFloat = 344
+    static let outerPadding: CGFloat = 12
+    static let sectionGap: CGFloat = 12
+
+    /// Unified corner radius for all same-level top containers.
+    static let sectionRadius: CGFloat = 20
+
+    /// Card/tray inner inset (8pt) -> nested controls get 20 - 8 = 12pt.
+    static let trayPadding: CGFloat = 8
+    static let nestedRadius: CGFloat = 12
+
+    /// Standard card padding (12pt) -> nested badges/wells get 20 - 12 = 8pt.
+    static let cardPadding: CGFloat = 12
+    static let compactRadius: CGFloat = 8
+}
+
+// MARK: - Motion Tokens (Apple Fluid Interfaces + Sub-300ms Discipline)
+
+enum VolKeyMotion {
+    static let pressDown: Animation = .easeOut(duration: 0.12)
+    static let pressRelease: Animation = .easeOut(duration: 0.14)
+    static let hover: Animation = .easeOut(duration: 0.15)
+    static let stateChange: Animation = .easeOut(duration: 0.18)
+    /// Critically damped spring (zero overshoot) for non-momentum disclosure.
+    static let drawer: Animation = .spring(response: 0.26, dampingFraction: 1.0)
+    /// Asymmetric HUD timing: crisp entrance, shorter exit.
+    static let hudEnter: Animation = .spring(response: 0.22, dampingFraction: 0.96)
+    static let hudExit: Animation = .easeIn(duration: 0.15)
+    static let reduced: Animation = .easeOut(duration: 0.15)
+}
+
+// MARK: - Adaptive Design Palette (Machined Graphite + Signal Vermilion)
+
+struct VolKeyPalette {
+    let colorScheme: ColorScheme
+    let reduceTransparency: Bool
+
+    init(colorScheme: ColorScheme, reduceTransparency: Bool = false) {
+        self.colorScheme = colorScheme
+        self.reduceTransparency = reduceTransparency
+    }
+
+    var isDark: Bool { colorScheme == .dark }
+
+    // MARK: Translucent Window & Grouping Surfaces (Let Desktop Light Feed Liquid Glass)
+
+    var windowTint: Color {
+        if reduceTransparency {
+            return isDark
+                ? Color(red: 0.086, green: 0.090, blue: 0.106)
+                : Color(red: 0.953, green: 0.957, blue: 0.965)
+        }
+        return isDark
+            ? Color(red: 0.065, green: 0.070, blue: 0.085).opacity(0.36)
+            : Color.white.opacity(0.24)
+    }
+
+    var sectionFill: Color {
+        if reduceTransparency {
+            return isDark
+                ? Color(red: 0.125, green: 0.133, blue: 0.153)
+                : Color.white
+        }
+        return isDark
+            ? Color.white.opacity(0.065)
+            : Color.white.opacity(0.56)
+    }
+
+    var recessedTray: Color {
+        if reduceTransparency {
+            return isDark
+                ? Color(red: 0.094, green: 0.102, blue: 0.118)
+                : Color(red: 0.918, green: 0.925, blue: 0.937)
+        }
+        return isDark
+            ? Color.black.opacity(0.24)
+            : Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.05)
+    }
+
+    var consoleFill: Color {
+        isDark
+            ? Color(red: 0.067, green: 0.075, blue: 0.090)
+            : Color(red: 0.094, green: 0.106, blue: 0.129)
+    }
+
+    var fallbackGlassFill: Color {
+        isDark
+            ? Color.white.opacity(0.11)
+            : Color.white.opacity(0.86)
+    }
+
+    var rowHover: Color {
+        isDark ? Color.white.opacity(0.06) : Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.045)
+    }
+
+    var rowSelected: Color {
+        isDark ? Color.white.opacity(0.085) : Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.055)
+    }
+
+    var hairline: Color {
+        isDark ? Color.white.opacity(0.11) : Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.085)
+    }
+
+    var divider: Color {
+        isDark ? Color.white.opacity(0.09) : Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.08)
+    }
+
+    // MARK: Text Hierarchy (WCAG AA Calibrated, Never Pure Black)
+
+    var textPrimary: Color {
+        isDark
+            ? Color(red: 0.949, green: 0.953, blue: 0.961)
+            : Color(red: 0.078, green: 0.090, blue: 0.122)
+    }
+
+    var textSecondary: Color {
+        isDark
+            ? Color(red: 0.620, green: 0.643, blue: 0.690)
+            : Color(red: 0.353, green: 0.384, blue: 0.439)
+    }
+
+    var textTertiary: Color {
+        isDark
+            ? Color(red: 0.435, green: 0.459, blue: 0.510)
+            : Color(red: 0.518, green: 0.549, blue: 0.604)
+    }
+
+    // MARK: Single Signature Accent — Alpine Jade (Calm Botanical Green, Saturation < 72%, WCAG AA)
+
+    var accent: Color {
+        isDark
+            ? Color(red: 0.220, green: 0.776, blue: 0.573) // #38C692 (calm luminous jade)
+            : Color(red: 0.082, green: 0.478, blue: 0.341) // #157A57 (5.36:1 on white, refined pine-jade)
+    }
+
+    var accentSoftFill: Color {
+        accent.opacity(isDark ? 0.20 : 0.12)
+    }
+
+    // MARK: Strict Semantic Accents
+
+    var destructive: Color {
+        isDark
+            ? Color(red: 0.949, green: 0.388, blue: 0.412) // #F26369
+            : Color(red: 0.776, green: 0.184, blue: 0.208) // #C62F35
+    }
+
+    var caution: Color {
+        isDark
+            ? Color(red: 0.918, green: 0.702, blue: 0.031) // #EAB308
+            : Color(red: 0.631, green: 0.384, blue: 0.027) // #A16207
+    }
+
+    var hudFallbackFill: Color {
+        isDark
+            ? Color(red: 0.125, green: 0.133, blue: 0.153).opacity(0.94)
+            : Color.white.opacity(0.94)
+    }
+}
+
+// MARK: - Native Apple Liquid Glass Primitives (macOS 26+ with macOS 14–15 Fallback)
+
+struct VolKeyGlassGroup<Content: View>: View {
+    let spacing: CGFloat
+    @ViewBuilder let content: () -> Content
+
+    init(spacing: CGFloat = 8, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+    }
+}
+
+extension View {
+    /// Applies authentic Apple Liquid Glass (`glassEffect`) on macOS 26+, falling back
+    /// cleanly to a crisp frosted surface on macOS 14–15 or when Reduce Transparency is on.
+    @ViewBuilder
+    func volKeyLiquidGlass<S: InsettableShape>(
+        in shape: S,
+        tint: Color? = nil,
+        interactive: Bool = false,
+        clear: Bool = false,
+        reduceTransparency: Bool = false,
+        fallbackColor: Color
+    ) -> some View {
+        if #available(macOS 26.0, *), !reduceTransparency {
+            let base: Glass = clear ? .clear : .regular
+            let tinted: Glass = tint.map { base.tint($0) } ?? base
+            let configured: Glass = interactive ? tinted.interactive() : tinted
+            self.glassEffect(configured, in: shape)
+        } else {
+            self
+                .background(shape.fill(fallbackColor))
+                .overlay(
+                    shape.strokeBorder(
+                        reduceTransparency ? Color.black.opacity(0.14) : Color.white.opacity(0.26),
+                        lineWidth: 0.75
+                    )
+                )
+        }
+    }
+}
+
+// MARK: - Native macOS Window Vibrancy & Chrome
+
+struct VisualEffectBackdrop: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var state: NSVisualEffectView.State = .active
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = state
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = state
+    }
+}
+
+struct MainWindowConfigurator: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async {
+            configure(window: view.window)
+        }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async {
+            configure(window: nsView.window)
+        }
+    }
+
+    private func configure(window: NSWindow?) {
+        guard let window else { return }
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.styleMask.insert(.fullSizeContentView)
+        window.isMovableByWindowBackground = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.standardWindowButton(.zoomButton)?.isEnabled = false
+    }
+}
+
+// MARK: - Brand Mark (Matches Redesigned Anodized Titanium + Graphite + Vermilion App Icon)
+
+struct VolKeyMark: View {
+    let isConnected: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let palette = VolKeyPalette(colorScheme: colorScheme)
+
+        ZStack {
+            // Anodized titanium chassis
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: palette.isDark
+                            ? [Color(red: 0.27, green: 0.29, blue: 0.34), Color(red: 0.17, green: 0.19, blue: 0.23)]
+                            : [Color(red: 0.96, green: 0.97, blue: 0.98), Color(red: 0.86, green: 0.88, blue: 0.91)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(
+                            palette.isDark ? Color.white.opacity(0.16) : Color(red: 0.06, green: 0.09, blue: 0.16).opacity(0.14),
+                            lineWidth: 0.65
+                        )
+                )
+                .shadow(color: Color.black.opacity(palette.isDark ? 0.35 : 0.10), radius: 2, x: 0, y: 1)
+
+            // Inner matte graphite keycap
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.25, green: 0.28, blue: 0.34),
+                            Color(red: 0.14, green: 0.16, blue: 0.21)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .padding(2.5)
+
+            // Crisp white speaker + refined Alpine Jade acoustic waves (matches AppIcon.icns)
+            Image(systemName: "speaker.wave.2.fill")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(
+                    Color.white.opacity(0.96),
+                    isConnected
+                        ? Color(red: 0.196, green: 0.745, blue: 0.545)
+                        : Color.white.opacity(0.62)
+                )
+                .symbolRenderingMode(.palette)
+        }
+        .frame(width: 22, height: 22)
+        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isConnected)
+    }
+}
+
+// MARK: - Interactive Native Liquid Glass Remote Key (Concentric 12pt Radius + Hold Repeat)
+
+struct LiquidGlassDeckKey: View {
+    let symbolName: String
+    let label: String?
+    let accessibilityTitle: String
+    let isEnabled: Bool
+    let isHighlighted: Bool
+    let highlightTint: Color?
+    let isEmphasized: Bool
+    let repeatOnHold: Bool
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    @State private var isPressed = false
+    @State private var holdStartTask: Task<Void, Never>?
+    @State private var holdRepeatTask: Task<Void, Never>?
+
+    init(
+        symbolName: String,
+        label: String? = nil,
+        accessibilityTitle: String,
+        isEnabled: Bool = true,
+        isHighlighted: Bool = false,
+        highlightTint: Color? = nil,
+        isEmphasized: Bool = false,
+        repeatOnHold: Bool = false,
+        action: @escaping () -> Void
+    ) {
+        self.symbolName = symbolName
+        self.label = label
+        self.accessibilityTitle = accessibilityTitle
+        self.isEnabled = isEnabled
+        self.isHighlighted = isHighlighted
+        self.highlightTint = highlightTint
+        self.isEmphasized = isEmphasized
+        self.repeatOnHold = repeatOnHold
+        self.action = action
+    }
+
+    var body: some View {
+        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        let activeColor = highlightTint ?? palette.accent
+        let keyShape = RoundedRectangle(cornerRadius: VolKeyLayout.nestedRadius, style: .continuous)
+
+        VStack(spacing: 4) {
+            Image(systemName: symbolName)
+                .font(.system(size: isEmphasized ? 17 : 15, weight: .semibold))
+                .foregroundStyle(
+                    isHighlighted
+                        ? activeColor
+                        : (isEnabled ? palette.textPrimary : palette.textTertiary.opacity(0.65))
+                )
+                .symbolRenderingMode(.hierarchical)
+
+            if let label {
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .tracking(0.15)
+                    .foregroundStyle(
+                        isHighlighted
+                            ? activeColor
+                            : (isEnabled ? palette.textSecondary : palette.textTertiary.opacity(0.70))
+                    )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(keyShape)
+        .volKeyLiquidGlass(
+            in: keyShape,
+            tint: isHighlighted ? activeColor.opacity(0.28) : nil,
+            interactive: isEnabled,
+            reduceTransparency: reduceTransparency,
+            fallbackColor: palette.fallbackGlassFill
+        )
+        .opacity(isEnabled ? 1.0 : 0.65)
+        .scaleEffect((!reduceMotion && isPressed) ? 0.965 : 1.0)
+        .animation(
+            reduceMotion ? VolKeyMotion.reduced : (isPressed ? VolKeyMotion.pressDown : VolKeyMotion.pressRelease),
+            value: isPressed
+        )
+        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isHighlighted)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    guard isEnabled else { return }
+                    let withinBounds = abs(value.translation.width) < 48 && abs(value.translation.height) < 48
+                    if withinBounds && !isPressed {
+                        beginPress()
+                    } else if !withinBounds && isPressed {
+                        endPress()
+                    }
+                }
+                .onEnded { _ in
+                    endPress()
+                }
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityTitle)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            guard isEnabled else { return }
+            action()
+        }
+        .onDisappear {
+            endPress()
+        }
+    }
+
+    private func beginPress() {
+        isPressed = true
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+        action()
+
+        guard repeatOnHold else { return }
+        holdStartTask?.cancel()
+        holdRepeatTask?.cancel()
+
+        holdStartTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 290_000_000)
+            guard !Task.isCancelled, isPressed, isEnabled else { return }
+            holdRepeatTask = Task { @MainActor in
+                while !Task.isCancelled && isPressed && isEnabled {
+                    action()
+                    try? await Task.sleep(nanoseconds: 110_000_000)
+                }
+            }
+        }
+    }
+
+    private func endPress() {
+        isPressed = false
+        holdStartTask?.cancel()
+        holdStartTask = nil
+        holdRepeatTask?.cancel()
+        holdRepeatTask = nil
+    }
+}
+
+// MARK: - Native Liquid Glass Keycap Badge (8pt Concentric Radius)
+
+struct KeycapBadge: View {
+    enum Content {
+        case text(String)
+        case symbol(String)
+    }
+
+    let content: Content
+    let isAccent: Bool
+    let interactive: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    init(_ text: String, isAccent: Bool = false, interactive: Bool = false) {
+        self.content = .text(text)
+        self.isAccent = isAccent
+        self.interactive = interactive
+    }
+
+    init(symbol: String, isAccent: Bool = false, interactive: Bool = false) {
+        self.content = .symbol(symbol)
+        self.isAccent = isAccent
+        self.interactive = interactive
+    }
+
+    var body: some View {
+        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.compactRadius, style: .continuous)
+
+        Group {
+            switch content {
+            case .text(let value):
+                Text(value)
+                    .font(.system(size: 12, weight: .semibold))
+            case .symbol(let name):
+                Image(systemName: name)
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+        }
+        .foregroundStyle(isAccent ? palette.accent : palette.textPrimary)
+        .padding(.horizontal, 7)
+        .frame(minWidth: 26, minHeight: 26)
+        .volKeyLiquidGlass(
+            in: shape,
+            tint: isAccent ? palette.accent.opacity(0.22) : nil,
+            interactive: interactive,
+            reduceTransparency: reduceTransparency,
+            fallbackColor: palette.fallbackGlassFill
+        )
+    }
+}
+
+// MARK: - Native Liquid Glass Circular Icon Button
+
+struct GlassIconButton: View {
+    let systemName: String
+    let isActive: Bool
+    let helpText: String
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    init(
+        _ systemName: String,
+        isActive: Bool = false,
+        help: String,
+        action: @escaping () -> Void
+    ) {
+        self.systemName = systemName
+        self.isActive = isActive
+        self.helpText = help
+        self.action = action
+    }
+
+    var body: some View {
+        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(isActive ? palette.accent : palette.textPrimary)
+                .frame(width: 28, height: 28)
+                .contentShape(Circle())
+                .volKeyLiquidGlass(
+                    in: Circle(),
+                    tint: isActive ? palette.accent.opacity(0.22) : nil,
+                    interactive: true,
+                    reduceTransparency: reduceTransparency,
+                    fallbackColor: isActive ? palette.accentSoftFill : palette.fallbackGlassFill
+                )
+        }
+        .buttonStyle(.plain)
+        .help(helpText)
+        .accessibilityLabel(helpText)
+        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isActive)
+    }
+}
+
+// MARK: - Acoustic Impulse Strip (Minimal Hardware LED Meter)
+
+struct AcousticPulseStrip: View {
+    let isConnected: Bool
+    let feedback: CommandFeedback?
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var pulseActive = false
+    @State private var activeDirection: MediaCommand.PulseDirection = .center
+    @State private var decayTask: Task<Void, Never>?
+
+    private let barCount = 15
+
+    var body: some View {
+        let palette = VolKeyPalette(colorScheme: colorScheme)
+
+        HStack(spacing: 3) {
+            ForEach(0..<barCount, id: \.self) { index in
+                Capsule(style: .continuous)
+                    .fill(barColor(index: index, palette: palette))
+                    .frame(width: 2.5, height: barHeight(index: index))
+                    .animation(
+                        reduceMotion
+                            ? VolKeyMotion.reduced
+                            : .spring(response: 0.22, dampingFraction: 0.82)
+                                .delay(barDelay(index: index)),
+                        value: pulseActive
+                    )
+                    .animation(VolKeyMotion.stateChange, value: isConnected)
+            }
+        }
+        .frame(height: 16)
+        .accessibilityHidden(true)
+        .onChange(of: feedback?.id) { _, _ in
+            guard let feedback else { return }
+            triggerPulse(direction: feedback.command.pulseDirection)
+        }
+        .onDisappear {
+            decayTask?.cancel()
+        }
+    }
+
+    private func triggerPulse(direction: MediaCommand.PulseDirection) {
+        decayTask?.cancel()
+        activeDirection = direction
+        pulseActive = true
+
+        decayTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            guard !Task.isCancelled else { return }
+            pulseActive = false
+        }
+    }
+
+    private func barHeight(index: Int) -> CGFloat {
+        let mid = CGFloat(barCount - 1) / 2.0
+        let distFromMid = abs(CGFloat(index) - mid) / mid
+        let normPos = CGFloat(index) / CGFloat(barCount - 1)
+
+        if !pulseActive || reduceMotion {
+            return isConnected ? (3.0 + (1.0 - distFromMid) * 2.5) : 2.5
+        }
+
+        switch activeDirection {
+        case .up:
+            return 4.0 + pow(normPos, 1.15) * 11.5
+        case .down:
+            return 4.0 + pow(1.0 - normPos, 1.15) * 11.0
+        case .center:
+            return 3.5 + pow(1.0 - distFromMid, 1.5) * 12.0
+        case .mute:
+            return 2.5
+        }
+    }
+
+    private func barColor(index: Int, palette: VolKeyPalette) -> Color {
+        if pulseActive {
+            if activeDirection == .mute {
+                return palette.destructive.opacity(0.84)
+            }
+            let norm = Double(index) / Double(barCount - 1)
+            let intensity: Double
+            switch activeDirection {
+            case .up: intensity = 0.35 + norm * 0.65
+            case .down: intensity = 0.35 + (1.0 - norm) * 0.65
+            case .center:
+                let dist = abs(norm - 0.5) * 2.0
+                intensity = 0.40 + (1.0 - dist) * 0.60
+            case .mute: intensity = 0.7
+            }
+            return palette.accent.opacity(intensity)
+        }
+
+        if isConnected {
+            let mid = Double(barCount - 1) / 2.0
+            let dist = abs(Double(index) - mid) / mid
+            return palette.textTertiary.opacity(0.32 + (1.0 - dist) * 0.24)
+        }
+        return palette.textTertiary.opacity(0.24)
+    }
+
+    private func barDelay(index: Int) -> Double {
+        guard pulseActive, !reduceMotion else { return 0 }
+        let step = 0.008
+        switch activeDirection {
+        case .up: return Double(index) * step
+        case .down: return Double(barCount - 1 - index) * step
+        case .center:
+            let mid = Double(barCount - 1) / 2.0
+            return abs(Double(index) - mid) * step
+        case .mute: return 0
+        }
+    }
+}

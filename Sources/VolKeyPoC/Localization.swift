@@ -1,0 +1,201 @@
+import Foundation
+
+/// Resolves app copy strictly according to macOS system / per-app preferred language.
+/// Supports Simplified/Traditional Chinese (`zh*`) and English (default fallback).
+enum AppLanguage: Equatable, Sendable {
+    case chinese
+    case english
+
+    static var current: AppLanguage {
+        let preferred = Locale.preferredLanguages.first
+            ?? Locale.autoupdatingCurrent.identifier
+        return preferred.lowercased().hasPrefix("zh") ? .chinese : .english
+    }
+
+    static func resolve(locale: Locale) -> AppLanguage {
+        // Respect explicit SwiftUI `.environment(\.locale, ...)` overrides (e.g. previews / tests),
+        // while relying on `Locale.preferredLanguages` at runtime because macOS separates UI language
+        // (`AppleLanguages`) from formatting region (`Locale.current`).
+        let isExplicitOverride = locale.identifier != Locale.current.identifier
+            && locale.identifier != Locale.autoupdatingCurrent.identifier
+        if isExplicitOverride, let code = locale.language.languageCode?.identifier.lowercased() {
+            return code == "zh" ? .chinese : .english
+        }
+        return current
+    }
+}
+
+struct L10n: Sendable {
+    let language: AppLanguage
+
+    init(locale: Locale = .autoupdatingCurrent) {
+        self.language = AppLanguage.resolve(locale: locale)
+    }
+
+    init(language: AppLanguage) {
+        self.language = language
+    }
+
+    var isChinese: Bool { language == .chinese }
+
+    private func t(_ zh: String, _ en: String) -> String {
+        isChinese ? zh : en
+    }
+
+    // MARK: - Header & Toolbar
+
+    var hideInspectorHelp: String { t("收起设置与日志", "Hide Settings & Logs") }
+    var showInspectorHelp: String { t("展开设置与日志", "Show Settings & Logs") }
+    var openWindowHelp: String { t("打开独立窗口", "Open Window") }
+    var quitAppHelp: String { t("退出 VolKey", "Quit VolKey") }
+    var addDeviceHelp: String { t("管理设备与蓝牙设置", "Manage Devices & Bluetooth") }
+
+    func latencyBadge(_ ms: Double) -> String {
+        let rounded = Int(max(1, ms.rounded()))
+        return "\(rounded)\u{00A0}ms"
+    }
+
+    // MARK: - Device Section Header & Menu
+
+    func stageHeaderTitle(
+        connectedCount: Int,
+        isBroadcastActive: Bool,
+        isAnyConnecting: Bool,
+        hasCheckedBluetooth: Bool,
+        bluetoothPoweredOn: Bool
+    ) -> String {
+        if connectedCount >= 2 {
+            return isBroadcastActive
+                ? t("已连接 \(connectedCount) 台 · 同步控制", "\(connectedCount) Connected · Syncing All")
+                : t("已连接 \(connectedCount) 台 · 点击切换目标", "\(connectedCount) Connected · Click to Switch")
+        }
+        if connectedCount == 1 {
+            return t("我的设备 · 已连接 1 台", "My Devices · 1 Connected")
+        }
+        if isAnyConnecting { return t("正在连接…", "Connecting…") }
+        if !hasCheckedBluetooth { return t("正在初始化蓝牙…", "Initializing Bluetooth…") }
+        if !bluetoothPoweredOn { return t("蓝牙未开启", "Bluetooth Off") }
+        return t("我的设备", "My Devices")
+    }
+
+    var syncAllLabel: String { t("全部同步", "Sync All") }
+    var syncAllHelp: String {
+        t("开启后，按钮与全局快捷键同时控制所有已连接设备", "Control all connected devices simultaneously")
+    }
+    var menuOtherPairedSection: String { t("其他已配对设备", "Other Paired Devices") }
+    var menuConnectAll: String { t("连接列表内全部设备", "Connect All Listed Devices") }
+    var menuDisconnectAll: String { t("断开全部设备", "Disconnect All Devices") }
+    var menuRefreshDevices: String { t("刷新已配对设备", "Refresh Paired Devices") }
+    var menuOpenBluetoothSettings: String { t("打开蓝牙设置…", "Open Bluetooth Settings…") }
+
+    // MARK: - Device Rows & States
+
+    var badgeSync: String { t("同步", "Sync") }
+    var badgeActive: String { t("当前", "Active") }
+
+    func deviceSubtitle(state: DeviceConnectionState, latencyMs: Double?, isTargeted: Bool) -> String {
+        switch state {
+        case .connected:
+            if let ms = latencyMs {
+                let lat = latencyBadge(ms)
+                return isTargeted
+                    ? t("已连接 · \(lat)", "Connected · \(lat)")
+                    : t("在线 · \(lat) · 点击切换", "Online · \(lat) · Click to switch")
+            }
+            return isTargeted
+                ? t("Bluetooth HID · 已就绪", "Bluetooth HID · Ready")
+                : t("在线 · 点击设为目标", "Online · Click to control")
+        case .connecting:
+            return t("正在建立连接…", "Connecting…")
+        case .failed:
+            return t("连接失败 · 请检查蓝牙后重试", "Failed · Check Bluetooth & retry")
+        case .disconnected:
+            return t("已配对", "Paired")
+        }
+    }
+
+    var actionConnect: String { t("连接", "Connect") }
+    var actionConnecting: String { t("连接中…", "Connecting…") }
+    var actionConnected: String { t("已连接", "Connected") }
+    var actionDisconnect: String { t("断开", "Disconnect") }
+    var actionPair: String { t("去配对", "Pair") }
+
+    // MARK: - Empty State
+
+    var emptyNoDevicesTitle: String { t("未发现已配对设备", "No Paired Devices") }
+    var emptyWaitingBluetoothTitle: String { t("等待蓝牙就绪…", "Waiting for Bluetooth…") }
+    var emptyPairHint: String { t("请先在系统蓝牙中配对 iPhone 或 iPad", "Pair your iPhone or iPad in Bluetooth Settings") }
+    var emptyBluetoothOffHint: String { t("Mac 蓝牙未开启", "Mac Bluetooth is turned off") }
+    var emptyRequestingPermission: String { t("正在检测蓝牙状态…", "Checking Bluetooth status…") }
+
+    // MARK: - Remote Deck
+
+    var remoteStandby: String { t("待机中", "STANDBY") }
+
+    func allConnectedTargetLabel(count: Int) -> String {
+        t("全部设备 (\(count))", "All Devices (\(count))")
+    }
+
+    func commandLabel(_ command: MediaCommand) -> String {
+        switch command {
+        case .volumeUp: return t("音量 +", "Vol +")
+        case .volumeDown: return t("音量 −", "Vol −")
+        case .mute: return t("静音", "Mute")
+        case .playPause: return t("播放 / 暂停", "Play / Pause")
+        case .nextTrack: return t("下一曲", "Next")
+        case .previousTrack: return t("上一曲", "Previous")
+        case .stop: return t("停止", "Stop")
+        case .ejectKeyboardToggle: return t("软键盘切换", "Keyboard Toggle")
+        }
+    }
+
+    func commandHUDTitle(_ command: MediaCommand) -> String {
+        switch command {
+        case .volumeUp: return t("音量增加", "Volume Up")
+        case .volumeDown: return t("音量减小", "Volume Down")
+        case .mute: return t("静音", "Mute")
+        case .playPause: return t("播放 / 暂停", "Play / Pause")
+        case .nextTrack: return t("下一曲", "Next Track")
+        case .previousTrack: return t("上一曲", "Previous Track")
+        case .stop: return t("停止", "Stop")
+        case .ejectKeyboardToggle: return t("切换软键盘", "Toggle Keyboard")
+        }
+    }
+
+    // MARK: - Hotkey Dock
+
+    var hotkeyTitle: String { t("全局音量快捷键", "Global Volume Shortcut") }
+    var hotkeyActiveSubtitle: String { t("已启用 · 不影响 Mac 输入焦点", "Active · Keeps Mac focus") }
+    var hotkeyIdleSubtitle: String { t("普通音量键仍控制 Mac", "Standard keys control Mac") }
+    var hotkeyModifierHelp: String { t("点击切换修饰键（Option / Control）", "Change modifier key (Option / Control)") }
+    var accessibilityRequired: String { t("需开启「辅助功能」才能监听组合键", "Accessibility permission required") }
+    var accessibilityGrant: String { t("去授权", "Grant") }
+
+    // MARK: - Inspector & Settings
+
+    var tabSettings: String { t("偏好设置", "Settings") }
+    func tabLogs(count: Int) -> String { t("连接日志 (\(count))", "Logs (\(count))") }
+
+    var hudSettingTitle: String { t("快捷键浮窗 HUD", "Shortcut HUD Overlay") }
+    var hudSettingSubtitle: String { t("按键时在屏幕下方轻提示", "Floating pill on key press") }
+    var hudPreview: String { t("预览", "Preview") }
+
+    var hidProfileTitle: String { t("HID 设备模式", "HID Profile") }
+    var hidProfileRemote: String { t("遥控器（推荐）", "Remote (Default)") }
+    var hidProfileKeyboard: String { t("键盘 CoD", "Keyboard CoD") }
+
+    var chipSoftKeyboard: String { t("软键盘", "Keyboard") }
+    var chipRefresh: String { t("刷新设备", "Refresh") }
+    var chipBluetooth: String { t("蓝牙设置", "Bluetooth") }
+
+    var logsHeader: String { t("实时蓝牙与快捷键事件", "Bluetooth & Shortcut Events") }
+    var logsCopy: String { t("复制", "Copy") }
+    var logsCopied: String { t("已复制", "Copied") }
+    var logsClear: String { t("清空", "Clear") }
+
+    // MARK: - Floating HUD
+
+    var hudConnecting: String { t("正在连接…", "Connecting…") }
+    var hudDisconnectedTitle: String { t("未连接设备", "No Device Connected") }
+    var hudDisconnectedSubtitle: String { t("请在 VolKey 中选择并连接设备", "Connect a device in VolKey") }
+}

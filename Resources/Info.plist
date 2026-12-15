@@ -4,10 +4,18 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+        <string>zh-Hant</string>
+    </array>
     <key>CFBundleDisplayName</key>
-    <string>VolKey PoC</string>
+    <string>VolKey</string>
     <key>CFBundleExecutable</key>
     <string>VolKeyPoC</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.volkey.poc</string>
     <key>CFBundleInfoDictionaryVersion</key>

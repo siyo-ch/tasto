@@ -1,31 +1,286 @@
 import SwiftUI
 import AppKit
+import Combine
 
 @MainActor
 final class PoCCoordinator: ObservableObject {
     let logger: LogStore
     let hid: ClassicHIDTransport
+    let hud = FloatingHUDController()
+
     lazy var hotkeys: GlobalHotkeyMonitor = {
-        GlobalHotkeyMonitor(logger: logger) { [weak self] cmd in
-            self?.send(cmd)
+        let monitor = GlobalHotkeyMonitor(logger: logger) { [weak self] cmd in
+            self?.send(cmd, source: .hotkey)
         }
+        if let savedRaw = UserDefaults.standard.string(forKey: Self.modifierDefaultsKey),
+           let savedModifier = HotkeyModifier(rawValue: savedRaw) {
+            monitor.modifier = savedModifier
+        }
+        return monitor
     }()
+
+    @Published private(set) var lastFeedback: CommandFeedback?
+    @Published var selectedTargetAddress: String? {
+        didSet {
+            UserDefaults.standard.set(selectedTargetAddress, forKey: Self.preferredDeviceDefaultsKey)
+        }
+    }
+    @Published var broadcastToAllConnected: Bool {
+        didSet {
+            UserDefaults.standard.set(broadcastToAllConnected, forKey: Self.broadcastDefaultsKey)
+        }
+    }
+    @Published private(set) var pinnedDeviceAddresses: [String] {
+        didSet {
+            UserDefaults.standard.set(pinnedDeviceAddresses, forKey: Self.pinnedDevicesDefaultsKey)
+        }
+    }
+    @Published var showHUD: Bool {
+        didSet {
+            UserDefaults.standard.set(showHUD, forKey: Self.showHUDDefaultsKey)
+        }
+    }
+
+    private var cancellables = Set<AnyCancellable>()
+    private var pendingHotkeyCommand: (command: MediaCommand, date: Date)?
+
+    private static let preferredDeviceDefaultsKey = "volkey.preferredDeviceAddress"
+    private static let broadcastDefaultsKey = "volkey.broadcastAllConnected"
+    private static let pinnedDevicesDefaultsKey = "volkey.pinnedDevices"
+    private static let showHUDDefaultsKey = "volkey.showHUD"
+    private static let modifierDefaultsKey = "volkey.hotkeyModifier"
+
+    // MARK: - Multi-Device Curated Views & Routing
+
+    /// Devices surfaced directly in the quick-connect deck (active sessions + pinned + phones/tablets).
+    var visibleStageDevices: [PairedClassicDevice] {
+        var byKey: [String: PairedClassicDevice] = [:]
+        for dev in hid.pairedDevices {
+            byKey[dev.id] = dev
+        }
+        for dev in hid.connectedDevices where byKey[dev.id] == nil {
+            byKey[dev.id] = dev
+        }
+        for (key, snap) in hid.sessionSnapshots where byKey[key] == nil {
+            byKey[key] = PairedClassicDevice(address: key, name: snap.name)
+        }
+
+        let pinnedSet = Set(pinnedDeviceAddresses)
+        let activeKeys = Set(hid.sessionSnapshots.keys)
+
+        var selected = byKey.values.filter { dev in
+            activeKeys.contains(dev.id) || pinnedSet.contains(dev.id) || dev.isLikelyMediaTarget
+        }
+
+        if selected.isEmpty {
+            selected = Array(hid.pairedDevices.prefix(2))
+        }
+
+        let connectedOrder = Dictionary(
+            uniqueKeysWithValues: hid.connectedDevices.enumerated().map { ($0.element.id, $0.offset) }
+        )
+
+        return selected.sorted { lhs, rhs in
+            let lConn = connectedOrder[lhs.id]
+            let rConn = connectedOrder[rhs.id]
+            if let l = lConn, let r = rConn { return l < r }
+            if lConn != nil { return true }
+            if rConn != nil { return false }
+
+            let lConnecting = hid.isConnecting(address: lhs.id)
+            let rConnecting = hid.isConnecting(address: rhs.id)
+            if lConnecting != rConnecting { return lConnecting }
+
+            let lPinned = pinnedSet.contains(lhs.id)
+            let rPinned = pinnedSet.contains(rhs.id)
+            if lPinned != rPinned { return lPinned }
+
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+    }
+
+    /// Other paired Bluetooth peripherals (headphones, keyboards, etc.) hidden from main deck unless added.
+    var otherPairedDevices: [PairedClassicDevice] {
+        let visibleKeys = Set(visibleStageDevices.map(\.id))
+        return hid.pairedDevices.filter { !visibleKeys.contains($0.id) }
+    }
+
+    var isBroadcastActive: Bool {
+        broadcastToAllConnected && hid.connectedCount >= 2
+    }
+
+    /// Normalized Bluetooth addresses that will receive the next volume/media command.
+    var effectiveTargetAddresses: [String] {
+        if isBroadcastActive {
+            return hid.connectedDevices.map(\.id)
+        }
+        if let sel = selectedTargetAddress, hid.isConnected(address: sel) {
+            return [sel]
+        }
+        if let first = hid.connectedDevices.first {
+            return [first.id]
+        }
+        return []
+    }
+
+    var activeControlLabel: String {
+        if isBroadcastActive {
+            return L10n().allConnectedTargetLabel(count: hid.connectedCount)
+        }
+        if let addr = effectiveTargetAddresses.first,
+           let dev = hid.connectedDevices.first(where: { $0.id == addr }) {
+            return dev.name
+        }
+        return visibleStageDevices.first?.name ?? "iPhone"
+    }
+
+    var isControllingDevice: (String) -> Bool {
+        { [weak self] address in
+            guard let self else { return false }
+            let key = PairedClassicDevice.normalizeAddress(address)
+            return self.effectiveTargetAddresses.contains(key)
+        }
+    }
+
+    // MARK: - Lifecycle
 
     init() {
         let logStore = LogStore()
         self.logger = logStore
         self.hid = ClassicHIDTransport(logger: logStore)
-        logStore.log(.system, "VolKey PoC initialized (starting Classic BT HID once main RunLoop is active).")
-        DispatchQueue.main.async { [weak self] in
-            self?.hid.startService()
+
+        if let savedPref = UserDefaults.standard.string(forKey: Self.preferredDeviceDefaultsKey) {
+            self.selectedTargetAddress = PairedClassicDevice.normalizeAddress(savedPref)
+        } else {
+            self.selectedTargetAddress = nil
+        }
+        self.broadcastToAllConnected = UserDefaults.standard.bool(forKey: Self.broadcastDefaultsKey)
+        let savedPins = UserDefaults.standard.stringArray(forKey: Self.pinnedDevicesDefaultsKey) ?? []
+        self.pinnedDeviceAddresses = savedPins.map(PairedClassicDevice.normalizeAddress)
+
+        if UserDefaults.standard.object(forKey: Self.showHUDDefaultsKey) == nil {
+            self.showHUD = true
+        } else {
+            self.showHUD = UserDefaults.standard.bool(forKey: Self.showHUDDefaultsKey)
+        }
+
+        logStore.log(.system, "VolKey initialized (Multi-Device Classic BT HID ready).")
+
+        hid.$connectedDevices
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] connected in
+                guard let self else { return }
+                for dev in connected {
+                    self.pinDevice(address: dev.id)
+                }
+                if let sel = self.selectedTargetAddress, connected.contains(where: { $0.id == sel }) {
+                    // Keep active selection
+                } else if let first = connected.first {
+                    self.selectedTargetAddress = first.id
+                }
+
+                if !connected.isEmpty, let pending = self.pendingHotkeyCommand {
+                    self.pendingHotkeyCommand = nil
+                    if Date().timeIntervalSince(pending.date) <= 4.0 {
+                        self.send(pending.command, source: .hotkey)
+                    }
+                }
+            }
+            .store(in: &cancellables)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self else { return }
+            self.hid.startService()
+            self.hid.refreshPairedDevices()
+            self.hotkeys.$modifier
+                .dropFirst()
+                .sink { newMod in
+                    UserDefaults.standard.set(newMod.rawValue, forKey: Self.modifierDefaultsKey)
+                }
+                .store(in: &self.cancellables)
         }
     }
 
-    func send(_ command: MediaCommand) {
-        hid.send(command)
+    // MARK: - Device Actions
+
+    func pinDevice(address: String) {
+        let key = PairedClassicDevice.normalizeAddress(address)
+        if !pinnedDeviceAddresses.contains(key) {
+            pinnedDeviceAddresses.append(key)
+        }
+    }
+
+    func connect(device: PairedClassicDevice) {
+        pinDevice(address: device.id)
+        if !hid.isReadyToSend || selectedTargetAddress == nil {
+            selectedTargetAddress = device.id
+        }
+        hid.connectToPairedDevice(address: device.address)
+    }
+
+    func disconnect(device: PairedClassicDevice) {
+        hid.disconnectDevice(address: device.address)
+    }
+
+    func selectConnectedTarget(_ device: PairedClassicDevice) {
+        guard hid.isConnected(address: device.id) else {
+            connect(device: device)
+            return
+        }
+        broadcastToAllConnected = false
+        selectedTargetAddress = device.id
+        logger.log(.system, "Active control target switched -> \(device.name) (0 ms)")
+    }
+
+    func connectAllVisibleDevices() {
+        for dev in visibleStageDevices where !hid.isConnected(address: dev.id) && !hid.isConnecting(address: dev.id) {
+            connect(device: dev)
+        }
+    }
+
+    func send(_ command: MediaCommand, source: CommandSource = .ui) {
+        let targets = effectiveTargetAddresses
+        if !targets.isEmpty {
+            let delivered = hid.send(command, to: targets)
+            if !delivered.isEmpty {
+                lastFeedback = CommandFeedback(command: command, source: source)
+                if showHUD && source == .hotkey {
+                    hud.showCommand(command, deviceName: activeControlLabel)
+                }
+            }
+            return
+        }
+
+        // Auto-reconnect preferred/primary device if user hits global hotkey while idle
+        if source == .hotkey {
+            let fallbackTarget = visibleStageDevices.first(where: { $0.id == selectedTargetAddress })
+                ?? visibleStageDevices.first
+            if let target = fallbackTarget {
+                pendingHotkeyCommand = (command, Date())
+                if !hid.isConnecting(address: target.id) {
+                    connect(device: target)
+                }
+                if showHUD {
+                    hud.showConnecting(deviceName: target.name)
+                }
+            } else if showHUD {
+                hud.showDisconnected()
+            }
+        }
+    }
+
+    func previewHUD() {
+        hud.showCommand(.volumeUp, deviceName: activeControlLabel)
+    }
+
+    func openBluetoothSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func shutdown() {
+        hud.dismissImmediately()
         hotkeys.stop()
         hid.stopService()
         logger.log(.system, "Clean shutdown complete.")
@@ -46,13 +301,30 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private struct MenuBarStatusIcon: View {
+    @ObservedObject var hid: ClassicHIDTransport
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: hid.isReadyToSend ? "speaker.wave.2.fill" : "speaker.wave.2")
+                .symbolRenderingMode(.hierarchical)
+            if hid.connectedCount >= 2 {
+                Text("\(hid.connectedCount)")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+            }
+        }
+    }
+}
+
 struct VolKeyPoCApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
     @StateObject private var coordinator = PoCCoordinator()
 
     var body: some Scene {
-        WindowGroup("VolKey PoC", id: "main") {
-            ContentView(
+        WindowGroup("VolKey", id: "main") {
+            RemoteDeckView(
+                surface: .window,
                 coordinator: coordinator,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
@@ -63,24 +335,24 @@ struct VolKeyPoCApp: App {
                 _ = coordinator.hotkeys
             }
         }
+        .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
 
-        MenuBarExtra("VolKey PoC", systemImage: "speaker.wave.2.fill") {
-            Button("音量 +") { coordinator.send(.volumeUp) }
-            Button("音量 -") { coordinator.send(.volumeDown) }
-            Button("播放 / 暂停") { coordinator.send(.playPause) }
-            Button("静音") { coordinator.send(.mute) }
-            Divider()
-            Button("打开窗口") {
-                NSApp.activate(ignoringOtherApps: true)
-                for win in NSApp.windows {
-                    win.makeKeyAndOrderFront(nil)
-                }
+        MenuBarExtra {
+            RemoteDeckView(
+                surface: .popover,
+                coordinator: coordinator,
+                hid: coordinator.hid,
+                hotkeys: coordinator.hotkeys,
+                logger: coordinator.logger
+            )
+            .onAppear {
+                appDelegate.coordinator = coordinator
+                _ = coordinator.hotkeys
             }
-            Button("退出") {
-                NSApp.terminate(nil)
-            }
-            .keyboardShortcut("q")
+        } label: {
+            MenuBarStatusIcon(hid: coordinator.hid)
         }
+        .menuBarExtraStyle(.window)
     }
 }

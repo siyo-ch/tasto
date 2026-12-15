@@ -1,73 +1,601 @@
 import SwiftUI
+import AppKit
 
-struct ContentView: View {
+enum RemoteSurface {
+    case window
+    case popover
+}
+
+private enum InspectorTab: Hashable {
+    case settings
+    case logs
+}
+
+struct RemoteDeckView: View {
+    let surface: RemoteSurface
     @ObservedObject var coordinator: PoCCoordinator
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     @ObservedObject var logger: LogStore
 
-    @State private var showDebugDrawer = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.openWindow) private var openWindow
+
+    @State private var showInspector = false
+    @State private var inspectorTab: InspectorTab = .settings
+    @State private var highlightedCommand: MediaCommand?
+    @State private var highlightResetTask: Task<Void, Never>?
+    @State private var copiedLogsRecently = false
 
     private var isConnected: Bool {
         hid.isReadyToSend
     }
 
-    private var statusText: String {
-        if hid.isReadyToSend {
-            return "已连接 \(hid.connectedDeviceName ?? "iPhone")（蓝牙 HID）"
-        }
-        if hid.isConnectingOutgoing { return "正在建立蓝牙 HID 连接…" }
-        if !hid.isServicePublished { return "蓝牙服务未启动" }
-        if hid.connectionFailed { return "未能连接，请在 iPhone 打开蓝牙设置后重试" }
-        return primaryIPhone == nil ? "请在 iPhone 蓝牙设置中配对本 Mac" : "点击下方按钮连接已配对的 iPhone"
-    }
-
-    private var primaryIPhone: PairedClassicDevice? {
-        hid.pairedDevices.first(where: { $0.name.localizedCaseInsensitiveContains("iphone") })
-    }
-
     var body: some View {
-        VStack(spacing: 16) {
-            // 1. Minimal status header
+        let palette = VolKeyPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
+        let l10n = L10n(locale: locale)
+        let stateAnim = reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange
+        let drawerAnim = reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.drawer
+
+        VStack(spacing: VolKeyLayout.sectionGap) {
+            headerBar(palette: palette, l10n: l10n)
+
+            VStack(spacing: VolKeyLayout.sectionGap) {
+                deviceStageCard(palette: palette, l10n: l10n)
+                remoteDeckTray(palette: palette, l10n: l10n)
+                hotkeyDockCard(palette: palette, l10n: l10n)
+
+                if showInspector {
+                    inspectorPanel(palette: palette, l10n: l10n)
+                        .transition(
+                            reduceMotion
+                                ? .opacity
+                                : .opacity.combined(with: .scale(scale: 0.98, anchor: .top))
+                        )
+                }
+            }
+            .padding(.horizontal, VolKeyLayout.outerPadding)
+            .padding(.bottom, VolKeyLayout.outerPadding)
+        }
+        .frame(width: VolKeyLayout.windowWidth)
+        .padding(.top, surface == .window ? -26 : 0)
+        .fixedSize(horizontal: false, vertical: true)
+        .background {
+            if reduceTransparency {
+                palette.windowTint.ignoresSafeArea()
+            } else if surface == .window {
+                ZStack {
+                    VisualEffectBackdrop(material: .hudWindow, blendingMode: .behindWindow)
+                    palette.windowTint
+                    MainWindowConfigurator()
+                }
+                .ignoresSafeArea()
+            } else {
+                ZStack {
+                    VisualEffectBackdrop(material: .popover, blendingMode: .behindWindow)
+                    palette.windowTint
+                }
+                .ignoresSafeArea()
+            }
+        }
+        .onChange(of: coordinator.lastFeedback?.id) { _, _ in
+            guard let feedback = coordinator.lastFeedback else { return }
+            triggerCommandHighlight(feedback.command)
+        }
+        .onDisappear {
+            highlightResetTask?.cancel()
+        }
+        .animation(drawerAnim, value: showInspector)
+        .animation(stateAnim, value: isConnected)
+        .animation(stateAnim, value: hid.connectedCount)
+        .animation(stateAnim, value: hid.isAnyConnecting)
+        .animation(stateAnim, value: coordinator.broadcastToAllConnected)
+        .animation(stateAnim, value: coordinator.selectedTargetAddress)
+        .animation(stateAnim, value: hotkeys.isAccessibilityTrusted)
+    }
+
+    // MARK: - 1. Native Liquid Glass Toolbar Header
+
+    private func headerBar(palette: VolKeyPalette, l10n: L10n) -> some View {
+        ZStack {
+            if surface == .window {
+                brandLockup(palette: palette)
+            }
+
+            HStack(spacing: 6) {
+                if surface == .popover {
+                    brandLockup(palette: palette)
+                }
+
+                Spacer(minLength: 8)
+
+                VolKeyGlassGroup(spacing: 6) {
+                    HStack(spacing: 6) {
+                        if isConnected, let ms = hid.lastLatencyMs {
+                            latencyPill(ms: ms, palette: palette, l10n: l10n)
+                                .transition(
+                                    reduceMotion
+                                        ? .opacity
+                                        : .opacity.combined(with: .scale(scale: 0.95))
+                                )
+                        }
+
+                        GlassIconButton(
+                            "slider.horizontal.3",
+                            isActive: showInspector,
+                            help: showInspector ? l10n.hideInspectorHelp : l10n.showInspectorHelp
+                        ) {
+                            showInspector.toggle()
+                        }
+
+                        if surface == .popover {
+                            GlassIconButton(
+                                "macwindow",
+                                help: l10n.openWindowHelp
+                            ) {
+                                NSApp.activate(ignoringOtherApps: true)
+                                openWindow(id: "main")
+                            }
+
+                            GlassIconButton(
+                                "power",
+                                help: l10n.quitAppHelp
+                            ) {
+                                NSApp.terminate(nil)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, VolKeyLayout.outerPadding)
+        }
+        .frame(height: 44)
+        .padding(.top, surface == .window ? 0 : 4)
+    }
+
+    private func brandLockup(palette: VolKeyPalette) -> some View {
+        HStack(spacing: 7) {
+            VolKeyMark(isConnected: isConnected)
+            Text("VolKey")
+                .font(.system(size: 13.5, weight: .semibold))
+                .tracking(-0.1)
+                .foregroundStyle(palette.textPrimary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    /// Single-line native Liquid Glass latency capsule (never wraps in popover or window).
+    private func latencyPill(ms: Double, palette: VolKeyPalette, l10n: L10n) -> some View {
+        Text(l10n.latencyBadge(ms))
+            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(palette.textSecondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .volKeyLiquidGlass(
+                in: Capsule(style: .continuous),
+                reduceTransparency: reduceTransparency,
+                fallbackColor: palette.fallbackGlassFill
+            )
+    }
+
+    // MARK: - 2. Device List Card (Apple Find My Layout + Native Liquid Glass Controls)
+
+    private func deviceStageCard(palette: VolKeyPalette, l10n: L10n) -> some View {
+        let devices = coordinator.visibleStageDevices
+        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.sectionRadius, style: .continuous)
+
+        return VStack(spacing: 4) {
+            // Find My section title — no leading green dot
+            HStack(spacing: 8) {
+                Text(
+                    l10n.stageHeaderTitle(
+                        connectedCount: hid.connectedCount,
+                        isBroadcastActive: coordinator.isBroadcastActive,
+                        isAnyConnecting: hid.isAnyConnecting,
+                        hasCheckedBluetooth: hid.hasCheckedBluetooth,
+                        bluetoothPoweredOn: hid.bluetoothPoweredOn
+                    )
+                )
+                .font(.system(size: 12, weight: .semibold))
+                .tracking(0.1)
+                .foregroundStyle(palette.textSecondary)
+                .monospacedDigit()
+                .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                VolKeyGlassGroup(spacing: 6) {
+                    HStack(spacing: 6) {
+                        if hid.connectedCount >= 2 {
+                            Button {
+                                coordinator.broadcastToAllConnected.toggle()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "dot.radiowaves.left.and.right")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text(l10n.syncAllLabel)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                                .foregroundStyle(coordinator.isBroadcastActive ? palette.accent : palette.textPrimary)
+                                .padding(.horizontal, 10)
+                                .frame(height: 26)
+                                .contentShape(Capsule(style: .continuous))
+                                .volKeyLiquidGlass(
+                                    in: Capsule(style: .continuous),
+                                    tint: coordinator.isBroadcastActive ? palette.accent.opacity(0.22) : nil,
+                                    interactive: true,
+                                    reduceTransparency: reduceTransparency,
+                                    fallbackColor: coordinator.isBroadcastActive ? palette.accentSoftFill : palette.fallbackGlassFill
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .help(l10n.syncAllHelp)
+                        }
+
+                        addDeviceMenu(devices: devices, palette: palette, l10n: l10n)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
+            .padding(.bottom, 4)
+
+            if devices.isEmpty {
+                emptyDeviceRow(palette: palette, l10n: l10n)
+                    .padding(.horizontal, VolKeyLayout.trayPadding)
+                    .padding(.bottom, VolKeyLayout.trayPadding)
+            } else {
+                VolKeyGlassGroup(spacing: 6) {
+                    VStack(spacing: 0) {
+                        ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
+                            let snap = hid.snapshot(for: device.id)
+                            let state = snap?.state ?? .disconnected
+                            let isTargeted = coordinator.effectiveTargetAddresses.contains(device.id)
+
+                            FindMyDeviceRow(
+                                device: device,
+                                state: state,
+                                latencyMs: snap?.lastLatencyMs,
+                                isTargeted: isTargeted,
+                                isBroadcast: coordinator.isBroadcastActive,
+                                showTargetBadge: hid.connectedCount >= 2 && state.isConnected,
+                                palette: palette,
+                                l10n: l10n,
+                                reduceMotion: reduceMotion,
+                                reduceTransparency: reduceTransparency,
+                                onSelectRow: {
+                                    if state.isConnected {
+                                        coordinator.selectConnectedTarget(device)
+                                    } else if !state.isConnecting {
+                                        coordinator.connect(device: device)
+                                    }
+                                },
+                                onConnect: { coordinator.connect(device: device) },
+                                onDisconnect: { coordinator.disconnect(device: device) }
+                            )
+
+                            // Apple Find My inset hairline separator aligned strictly with text column
+                            if index < devices.count - 1 {
+                                Rectangle()
+                                    .fill(palette.divider)
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 44)
+                                    .padding(.trailing, 6)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, VolKeyLayout.trayPadding)
+                .padding(.bottom, VolKeyLayout.trayPadding)
+            }
+        }
+        .background(shape.fill(palette.sectionFill))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
+    }
+
+    private func addDeviceMenu(
+        devices: [PairedClassicDevice],
+        palette: VolKeyPalette,
+        l10n: L10n
+    ) -> some View {
+        Image(systemName: "plus")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(palette.textPrimary)
+            .frame(width: 26, height: 26)
+            .volKeyLiquidGlass(
+                in: Circle(),
+                interactive: true,
+                reduceTransparency: reduceTransparency,
+                fallbackColor: palette.fallbackGlassFill
+            )
+            .overlay {
+                Menu {
+                    if !coordinator.otherPairedDevices.isEmpty {
+                        Section(l10n.menuOtherPairedSection) {
+                            ForEach(coordinator.otherPairedDevices) { dev in
+                                Button {
+                                    coordinator.connect(device: dev)
+                                } label: {
+                                    Label(dev.name, systemImage: dev.symbolName)
+                                }
+                            }
+                        }
+                        Divider()
+                    }
+                    if devices.count >= 2 && hid.connectedCount < devices.count {
+                        Button(l10n.menuConnectAll) {
+                            coordinator.connectAllVisibleDevices()
+                        }
+                    }
+                    if hid.connectedCount >= 2 {
+                        Button(l10n.menuDisconnectAll) {
+                            hid.disconnectAll()
+                        }
+                        Divider()
+                    }
+                    Button(l10n.menuRefreshDevices) {
+                        hid.refreshPairedDevices()
+                    }
+                    Button(l10n.menuOpenBluetoothSettings) {
+                        coordinator.openBluetoothSettings()
+                    }
+                } label: {
+                    Color.clear.contentShape(Circle())
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .opacity(0.02)
+            }
+            .help(l10n.addDeviceHelp)
+            .accessibilityLabel(l10n.addDeviceHelp)
+    }
+
+    private func emptyDeviceRow(palette: VolKeyPalette, l10n: L10n) -> some View {
+        HStack(spacing: 12) {
+            DeviceGlyph(
+                symbolName: "iphone",
+                isConnected: false,
+                isConnecting: !hid.hasCheckedBluetooth,
+                isTargeted: false,
+                palette: palette,
+                reduceMotion: reduceMotion
+            )
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(hid.hasCheckedBluetooth ? l10n.emptyNoDevicesTitle : l10n.emptyWaitingBluetoothTitle)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text(
+                    hid.hasCheckedBluetooth
+                        ? (hid.bluetoothPoweredOn ? l10n.emptyPairHint : l10n.emptyBluetoothOffHint)
+                        : l10n.emptyRequestingPermission
+                )
+                .font(.system(size: 11.5, weight: .regular))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if hid.hasCheckedBluetooth {
+                Button {
+                    coordinator.openBluetoothSettings()
+                } label: {
+                    Text(l10n.actionPair)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 13)
+                        .frame(height: 28)
+                        .contentShape(Capsule(style: .continuous))
+                        .volKeyLiquidGlass(
+                            in: Capsule(style: .continuous),
+                            tint: palette.accent.opacity(0.22),
+                            interactive: true,
+                            reduceTransparency: reduceTransparency,
+                            fallbackColor: palette.accentSoftFill
+                        )
+                }
+                .buttonStyle(.plain)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+            }
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+    }
+
+    // MARK: - 3. Native Liquid Glass Remote Control Deck (Concentric 12pt Keys in 20pt Tray)
+
+    private func remoteDeckTray(palette: VolKeyPalette, l10n: L10n) -> some View {
+        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.sectionRadius, style: .continuous)
+
+        return VStack(spacing: 8) {
+            // Stable target device title (never changes when adjusting volume)
+            HStack(spacing: 8) {
+                Text(isConnected ? coordinator.activeControlLabel : l10n.remoteStandby)
+                    .font(.system(size: isConnected ? 12.5 : 10.5, weight: .semibold))
+                    .tracking(isConnected ? -0.1 : 0.7)
+                    .foregroundStyle(isConnected ? palette.textPrimary : palette.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(isConnected ? coordinator.activeControlLabel : l10n.remoteStandby)
+
+                Spacer(minLength: 8)
+
+                AcousticPulseStrip(
+                    isConnected: isConnected,
+                    feedback: coordinator.lastFeedback
+                )
+            }
+            .padding(.horizontal, 6)
+            .padding(.top, 2)
+
+            VolKeyGlassGroup(spacing: 8) {
+                VStack(spacing: 8) {
+                    // Row 1: Volume Down | Mute | Volume Up
+                    HStack(spacing: 8) {
+                        LiquidGlassDeckKey(
+                            symbolName: MediaCommand.volumeDown.symbolName,
+                            label: l10n.commandLabel(.volumeDown),
+                            accessibilityTitle: l10n.commandHUDTitle(.volumeDown),
+                            isEnabled: isConnected,
+                            isHighlighted: highlightedCommand == .volumeDown,
+                            repeatOnHold: true
+                        ) {
+                            coordinator.send(.volumeDown, source: .ui)
+                        }
+
+                        LiquidGlassDeckKey(
+                            symbolName: MediaCommand.mute.symbolName,
+                            label: l10n.commandLabel(.mute),
+                            accessibilityTitle: l10n.commandHUDTitle(.mute),
+                            isEnabled: isConnected,
+                            isHighlighted: highlightedCommand == .mute,
+                            highlightTint: palette.destructive
+                        ) {
+                            coordinator.send(.mute, source: .ui)
+                        }
+                        .frame(width: 80)
+
+                        LiquidGlassDeckKey(
+                            symbolName: MediaCommand.volumeUp.symbolName,
+                            label: l10n.commandLabel(.volumeUp),
+                            accessibilityTitle: l10n.commandHUDTitle(.volumeUp),
+                            isEnabled: isConnected,
+                            isHighlighted: highlightedCommand == .volumeUp,
+                            repeatOnHold: true
+                        ) {
+                            coordinator.send(.volumeUp, source: .ui)
+                        }
+                    }
+                    .frame(height: 56)
+
+                    // Row 2: Previous | Play / Pause | Next
+                    HStack(spacing: 8) {
+                        LiquidGlassDeckKey(
+                            symbolName: MediaCommand.previousTrack.symbolName,
+                            accessibilityTitle: l10n.commandHUDTitle(.previousTrack),
+                            isEnabled: isConnected,
+                            isHighlighted: highlightedCommand == .previousTrack
+                        ) {
+                            coordinator.send(.previousTrack, source: .ui)
+                        }
+                        .frame(width: 80)
+
+                        LiquidGlassDeckKey(
+                            symbolName: MediaCommand.playPause.symbolName,
+                            accessibilityTitle: l10n.commandHUDTitle(.playPause),
+                            isEnabled: isConnected,
+                            isHighlighted: highlightedCommand == .playPause,
+                            isEmphasized: true
+                        ) {
+                            coordinator.send(.playPause, source: .ui)
+                        }
+
+                        LiquidGlassDeckKey(
+                            symbolName: MediaCommand.nextTrack.symbolName,
+                            accessibilityTitle: l10n.commandHUDTitle(.nextTrack),
+                            isEnabled: isConnected,
+                            isHighlighted: highlightedCommand == .nextTrack
+                        ) {
+                            coordinator.send(.nextTrack, source: .ui)
+                        }
+                        .frame(width: 80)
+                    }
+                    .frame(height: 44)
+                }
+            }
+        }
+        .padding(VolKeyLayout.trayPadding)
+        .background(shape.fill(palette.recessedTray))
+        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
+    }
+
+    // MARK: - 4. Global Shortcut Bar (Native Liquid Glass Keycaps & Switch)
+
+    private func hotkeyDockCard(palette: VolKeyPalette, l10n: L10n) -> some View {
+        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.sectionRadius, style: .continuous)
+
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(isConnected ? Color.green : Color.orange)
-                    .frame(width: 10, height: 10)
+                VolKeyGlassGroup(spacing: 4) {
+                    HStack(spacing: 4) {
+                        HStack(spacing: 3) {
+                            ForEach(hotkeys.modifier.symbols, id: \.self) { sym in
+                                KeycapBadge(
+                                    sym,
+                                    isAccent: hotkeys.isEnabled && hotkeys.isAccessibilityTrusted,
+                                    interactive: true
+                                )
+                            }
+                        }
+                        .overlay {
+                            Menu {
+                                ForEach(HotkeyModifier.allCases) { mod in
+                                    Button {
+                                        hotkeys.modifier = mod
+                                    } label: {
+                                        HStack {
+                                            Text(mod.rawValue)
+                                            if hotkeys.modifier == mod {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Color.clear.contentShape(Rectangle())
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .opacity(0.02)
+                        }
+                        .help(l10n.hotkeyModifierHelp)
+
+                        Text("+")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.textTertiary)
+
+                        KeycapBadge(symbol: "speaker.wave.2.fill", isAccent: false)
+                    }
+                    .fixedSize()
+                }
+
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(isConnected ? "已连接" : "等待连接")
-                        .font(.headline)
-                    Text(statusText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                    Text(l10n.hotkeyTitle)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Text(
+                        hotkeys.isEnabled && hotkeys.isTapRunning
+                            ? l10n.hotkeyActiveSubtitle
+                            : l10n.hotkeyIdleSubtitle
+                    )
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(
+                        hotkeys.isEnabled && hotkeys.isTapRunning
+                            ? palette.accent
+                            : palette.textSecondary
+                    )
+                    .lineLimit(1)
                 }
-                Spacer()
-                if let ms = hid.lastLatencyMs {
-                    Text(String(format: "%.0f ms", ms))
-                        .font(.caption.monospacedDigit())
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.green.opacity(0.15)))
-                        .foregroundStyle(.green)
-                }
-            }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 2. One-click primary connect / disconnect action
-            connectionActionRow
-
-            // 3. Big, clean media controls
-            HStack(spacing: 10) {
-                bigControlButton(.volumeDown, label: "音量 -")
-                bigControlButton(.volumeUp, label: "音量 +")
-                bigControlButton(.playPause, label: "播放/暂停")
-                bigControlButton(.mute, label: "静音")
-            }
-
-            Divider()
-
-            // 4. Single toggle for global Option + Volume keys
-            HStack {
-                Toggle(isOn: Binding(
+                Toggle("", isOn: Binding(
                     get: { hotkeys.isEnabled },
                     set: { newValue in
                         if newValue && !hotkeys.isAccessibilityTrusted {
@@ -75,179 +603,574 @@ struct ContentView: View {
                         }
                         hotkeys.isEnabled = newValue
                     }
-                )) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("⌥ Option + 音量键 控制手机")
-                            .font(.subheadline.weight(.medium))
-                        Text(hotkeys.isAccessibilityTrusted
-                             ? "正常音量键仍控 Mac，不抢打字焦点"
-                             : "需在「隐私与安全性 → 辅助功能」勾选本应用")
-                            .font(.caption)
-                            .foregroundStyle(hotkeys.isAccessibilityTrusted ? Color.secondary : Color.orange)
-                    }
-                }
+                ))
+                .labelsHidden()
                 .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(palette.accent)
+            }
+            .padding(VolKeyLayout.cardPadding)
 
-                if !hotkeys.isAccessibilityTrusted {
-                    Button("去授权") {
+            if !hotkeys.isAccessibilityTrusted {
+                Rectangle()
+                    .fill(palette.divider)
+                    .frame(height: 0.5)
+                    .padding(.horizontal, VolKeyLayout.cardPadding)
+
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.raised")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(palette.textSecondary)
+
+                    Text(l10n.accessibilityRequired)
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Button {
                         hotkeys.requestAccessibilityPermission()
                         hotkeys.openAccessibilitySettings()
+                    } label: {
+                        Text(l10n.accessibilityGrant)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.textPrimary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 10)
+                            .frame(height: 24)
+                            .contentShape(Capsule(style: .continuous))
+                            .volKeyLiquidGlass(
+                                in: Capsule(style: .continuous),
+                                interactive: true,
+                                reduceTransparency: reduceTransparency,
+                                fallbackColor: palette.fallbackGlassFill
+                            )
                     }
-                    .controlSize(.small)
+                    .buttonStyle(.plain)
                 }
-            }
-
-            // 5. Collapsible debug & logs drawer (keeps default UI dead-simple)
-            DisclosureGroup(isExpanded: $showDebugDrawer) {
-                debugDrawerContent
-                    .padding(.top, 8)
-            } label: {
-                HStack {
-                    Text("调试选项与日志")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    if !logger.entries.isEmpty {
-                        Button("复制日志") {
-                            logger.copyAllToPasteboard()
-                        }
-                        .controlSize(.mini)
-                    }
-                }
+                .padding(.horizontal, VolKeyLayout.cardPadding)
+                .padding(.vertical, 8)
             }
         }
-        .padding(16)
-        .frame(width: 400)
-        .fixedSize(horizontal: false, vertical: true)
+        .background(shape.fill(palette.sectionFill))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
     }
 
-    // MARK: - Primary Connection Button
+    // MARK: - 5. Expandable Preferences & Diagnostics Inspector
 
-    @ViewBuilder
-    private var connectionActionRow: some View {
-        HStack(spacing: 8) {
-            if hid.isReadyToSend {
-                Button("断开连接") {
-                    hid.disconnectChannels()
-                }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity)
-            } else if let phone = primaryIPhone {
-                Button(hid.isConnectingOutgoing ? "连接中…" : "连接 \(phone.name)") {
-                    hid.connectToPairedDevice(address: phone.address)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(hid.isConnectingOutgoing)
-                .frame(maxWidth: .infinity)
+    private func inspectorPanel(palette: VolKeyPalette, l10n: L10n) -> some View {
+        let shape = RoundedRectangle(cornerRadius: VolKeyLayout.sectionRadius, style: .continuous)
+
+        return VStack(spacing: 12) {
+            Picker("", selection: $inspectorTab) {
+                Text(l10n.tabSettings).tag(InspectorTab.settings)
+                Text(l10n.tabLogs(count: logger.entries.count)).tag(InspectorTab.logs)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            if inspectorTab == .settings {
+                settingsInspectorContent(palette: palette, l10n: l10n)
             } else {
-                Button("打开 Mac 蓝牙设置（去 iPhone 点本 Mac 连接）") {
-                    if let url = URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings") {
-                        NSWorkspace.shared.open(url)
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .frame(maxWidth: .infinity)
+                logsInspectorContent(palette: palette, l10n: l10n)
             }
         }
+        .padding(VolKeyLayout.cardPadding)
+        .background(shape.fill(palette.sectionFill))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75))
     }
 
-    private func bigControlButton(_ cmd: MediaCommand, label: String) -> some View {
-        Button {
-            coordinator.send(cmd)
-        } label: {
-            VStack(spacing: 5) {
-                Image(systemName: cmd.symbolName)
-                    .font(.system(size: 16, weight: .semibold))
-                Text(label)
-                    .font(.caption2)
-            }
-            .frame(maxWidth: .infinity, minHeight: 50)
-        }
-        .buttonStyle(.bordered)
-    }
-
-    // MARK: - Collapsed Debug Drawer
-
-    private var debugDrawerContent: some View {
+    private func settingsInspectorContent(palette: VolKeyPalette, l10n: L10n) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l10n.hudSettingTitle)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                    Text(l10n.hudSettingSubtitle)
+                        .font(.system(size: 10.5, weight: .regular))
+                        .foregroundStyle(palette.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+
+                Button {
+                    coordinator.previewHUD()
+                } label: {
+                    Text(l10n.hudPreview)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .contentShape(Capsule(style: .continuous))
+                        .volKeyLiquidGlass(
+                            in: Capsule(style: .continuous),
+                            interactive: true,
+                            reduceTransparency: reduceTransparency,
+                            fallbackColor: palette.fallbackGlassFill
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Toggle("", isOn: $coordinator.showHUD)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .tint(palette.accent)
+            }
+
+            Rectangle()
+                .fill(palette.divider)
+                .frame(height: 0.5)
+
             HStack {
-                Text("HID 配置:")
-                    .font(.caption)
+                Text(l10n.hidProfileTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.textPrimary)
+                Spacer()
                 Picker("", selection: $hid.profileMode) {
-                    ForEach(HIDProfileMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
+                    Text(l10n.hidProfileRemote).tag(HIDProfileMode.pureConsumerRemote)
+                    Text(l10n.hidProfileKeyboard).tag(HIDProfileMode.pureConsumerKeyboardCoD)
                 }
                 .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
                 .onChange(of: hid.profileMode) { _, _ in
                     hid.startService()
                 }
             }
 
-            HStack(spacing: 8) {
-                Button("上一曲") { coordinator.send(.previousTrack) }
-                Button("下一曲") { coordinator.send(.nextTrack) }
-                Button("键盘切换(Eject)") { coordinator.send(.ejectKeyboardToggle) }
-                Spacer()
-                Button("刷新设备") { hid.refreshPairedDevices() }
-            }
-            .controlSize(.small)
+            VolKeyGlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    inspectorChipButton("keyboard.chevron.compact.down", l10n.chipSoftKeyboard, isEnabled: isConnected, palette: palette) {
+                        coordinator.send(.ejectKeyboardToggle, source: .ui)
+                    }
 
-            if !hid.pairedDevices.isEmpty {
-                Menu("选择其他已配对设备连接…") {
-                    ForEach(hid.pairedDevices) { dev in
-                        Button("\(dev.name) [\(dev.address)]") {
-                            hid.connectToPairedDevice(address: dev.address)
-                        }
+                    inspectorChipButton("arrow.clockwise", l10n.chipRefresh, isEnabled: true, palette: palette) {
+                        hid.refreshPairedDevices()
+                    }
+
+                    inspectorChipButton("dot.radiowaves.left.and.right", l10n.chipBluetooth, isEnabled: true, palette: palette) {
+                        coordinator.openBluetoothSettings()
                     }
                 }
-                .controlSize(.small)
             }
 
+            HStack(spacing: 12) {
+                telemetryItem(title: "HOST", value: hid.hostName, palette: palette)
+                telemetryItem(
+                    title: "SDP",
+                    value: hid.isServicePublished ? String(format: "0x%04X", hid.publishedPSM) : "OFF",
+                    palette: palette
+                )
+                telemetryItem(title: "PEERS", value: "\(hid.pairedDevices.count)", palette: palette)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: VolKeyLayout.compactRadius, style: .continuous)
+                    .fill(palette.recessedTray)
+            )
+        }
+    }
+
+    private func inspectorChipButton(
+        _ symbol: String,
+        _ title: String,
+        isEnabled: Bool,
+        palette: VolKeyPalette,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(palette.textPrimary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 28)
+            .contentShape(Capsule(style: .continuous))
+            .volKeyLiquidGlass(
+                in: Capsule(style: .continuous),
+                interactive: isEnabled,
+                reduceTransparency: reduceTransparency,
+                fallbackColor: palette.fallbackGlassFill
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1.0 : 0.45)
+    }
+
+    private func telemetryItem(title: String, value: String, palette: VolKeyPalette) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundStyle(palette.textTertiary)
+            Text(value)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+        }
+    }
+
+    private func logsInspectorContent(palette: VolKeyPalette, l10n: L10n) -> some View {
+        VStack(spacing: 8) {
             HStack {
-                Text("快捷键修饰键:")
-                    .font(.caption)
-                Picker("", selection: $hotkeys.modifier) {
-                    ForEach(HotkeyModifier.allCases) { m in
-                        Text(m.rawValue).tag(m)
+                Text(l10n.logsHeader)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                Spacer()
+                Button(copiedLogsRecently ? l10n.logsCopied : l10n.logsCopy) {
+                    logger.copyAllToPasteboard()
+                    copiedLogsRecently = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        copiedLogsRecently = false
                     }
                 }
-                .labelsHidden()
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(copiedLogsRecently ? palette.accent : palette.textPrimary)
+                .padding(.trailing, 8)
+
+                Button(l10n.logsClear) {
+                    logger.clear()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(palette.textSecondary)
             }
 
-            // Compact scrollable log box
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("日志 (\(logger.entries.count))")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("清空") { logger.clear() }
-                        .controlSize(.mini)
-                }
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(logger.entries) { entry in
-                                Text(entry.formattedLine)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(logger.entries) { entry in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(entry.category.rawValue)
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(logCategoryColor(entry.category))
+                                    .frame(width: 24, alignment: .leading)
+                                Text(entry.message)
                                     .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(Color.white.opacity(0.86))
                                     .textSelection(.enabled)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .id(entry.id)
                             }
+                            .id(entry.id)
                         }
-                        .padding(6)
                     }
-                    .frame(height: 150)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                    .onChange(of: logger.entries.count) { _, _ in
-                        if let last = logger.entries.last {
-                            proxy.scrollTo(last.id, anchor: .bottom)
-                        }
+                    .padding(8)
+                }
+                .frame(height: 146)
+                .background(
+                    RoundedRectangle(cornerRadius: VolKeyLayout.compactRadius, style: .continuous)
+                        .fill(palette.consoleFill)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: VolKeyLayout.compactRadius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
+                )
+                .onChange(of: logger.entries.count) { _, _ in
+                    if let last = logger.entries.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
             }
+        }
+    }
+
+    private func logCategoryColor(_ category: LogCategory) -> Color {
+        switch category {
+        case .system: return Color(red: 0.62, green: 0.68, blue: 0.78)
+        case .hid: return Color(red: 0.22, green: 0.78, blue: 0.57)
+        case .hotkey: return Color(red: 0.92, green: 0.72, blue: 0.28)
+        }
+    }
+
+    private func triggerCommandHighlight(_ command: MediaCommand) {
+        highlightResetTask?.cancel()
+        highlightedCommand = command
+
+        highlightResetTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+            highlightedCommand = nil
+        }
+    }
+}
+
+// MARK: - Find My Inspired Device Row (No Icon Circle Frame + Native Liquid Glass Actions)
+
+private struct FindMyDeviceRow: View {
+    let device: PairedClassicDevice
+    let state: DeviceConnectionState
+    let latencyMs: Double?
+    let isTargeted: Bool
+    let isBroadcast: Bool
+    let showTargetBadge: Bool
+    let palette: VolKeyPalette
+    let l10n: L10n
+    let reduceMotion: Bool
+    let reduceTransparency: Bool
+    let onSelectRow: () -> Void
+    let onConnect: () -> Void
+    let onDisconnect: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let rowShape = RoundedRectangle(cornerRadius: VolKeyLayout.nestedRadius, style: .continuous)
+
+        HStack(spacing: 12) {
+            DeviceGlyph(
+                symbolName: device.symbolName,
+                isConnected: state.isConnected,
+                isConnecting: state.isConnecting,
+                isTargeted: isTargeted,
+                palette: palette,
+                reduceMotion: reduceMotion
+            )
+
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(spacing: 6) {
+                    Text(device.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .tracking(-0.1)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(device.name)
+
+                    if showTargetBadge && isTargeted {
+                        Text(isBroadcast ? l10n.badgeSync : l10n.badgeActive)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .tracking(0.15)
+                            .foregroundStyle(palette.accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(palette.accentSoftFill)
+                            )
+                    }
+                }
+
+                Text(
+                    l10n.deviceSubtitle(
+                        state: state,
+                        latencyMs: latencyMs,
+                        isTargeted: isTargeted
+                    )
+                )
+                .font(.system(size: 11.5, weight: .regular))
+                .monospacedDigit()
+                .foregroundStyle(state.isFailed ? palette.caution : palette.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                onSelectRow()
+            }
+
+            ConnectionActionControl(
+                isConnected: state.isConnected,
+                isConnecting: state.isConnecting,
+                palette: palette,
+                l10n: l10n,
+                reduceMotion: reduceMotion,
+                reduceTransparency: reduceTransparency,
+                onConnect: onConnect,
+                onDisconnect: onDisconnect
+            )
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 9)
+        .background(
+            rowShape.fill(rowBackground)
+        )
+        .onHover { isHovered = $0 }
+        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.hover, value: isHovered)
+        .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.stateChange, value: isTargeted)
+    }
+
+    private var rowBackground: Color {
+        if isHovered {
+            return palette.rowHover
+        }
+        if state.isConnected && isTargeted && showTargetBadge {
+            return palette.rowSelected
+        }
+        return Color.clear
+    }
+}
+
+/// Bare, optically aligned device SF Symbol — no circular border or container.
+private struct DeviceGlyph: View {
+    let symbolName: String
+    let isConnected: Bool
+    let isConnecting: Bool
+    let isTargeted: Bool
+    let palette: VolKeyPalette
+    let reduceMotion: Bool
+
+    @State private var pulseDim = false
+
+    var body: some View {
+        Image(systemName: symbolName)
+            .font(.system(size: 18, weight: .regular))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(glyphColor)
+            .opacity(isConnecting && pulseDim ? 0.35 : 1.0)
+            .frame(width: 26, height: 26, alignment: .center)
+            .onAppear {
+                updatePulse()
+            }
+            .onChange(of: isConnecting) { _, _ in
+                updatePulse()
+            }
+    }
+
+    private var glyphColor: Color {
+        if isConnected {
+            return isTargeted ? palette.accent : palette.textPrimary
+        }
+        if isConnecting {
+            return palette.textPrimary
+        }
+        return palette.textSecondary
+    }
+
+    private func updatePulse() {
+        guard isConnecting, !reduceMotion else {
+            pulseDim = false
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.75).repeatForever(autoreverses: true)) {
+            pulseDim = true
+        }
+    }
+}
+
+/// Native Liquid Glass connection pill with strictly uniform width & height across
+/// Connect, Connecting, Connected, and Disconnect states (zero size jump or hover flicker).
+private struct ConnectionActionControl: View {
+    let isConnected: Bool
+    let isConnecting: Bool
+    let palette: VolKeyPalette
+    let l10n: L10n
+    let reduceMotion: Bool
+    let reduceTransparency: Bool
+    let onConnect: () -> Void
+    let onDisconnect: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        if isConnected {
+            Button(action: onDisconnect) {
+                uniformPillContainer {
+                    connectedLabel(symbol: "checkmark", text: l10n.actionConnected)
+                        .foregroundStyle(palette.accent)
+                        .opacity(isHovered ? 0 : 1)
+
+                    connectedLabel(symbol: "xmark", text: l10n.actionDisconnect)
+                        .foregroundStyle(palette.destructive)
+                        .opacity(isHovered ? 1 : 0)
+                }
+                .contentShape(Capsule(style: .continuous))
+                .volKeyLiquidGlass(
+                    in: Capsule(style: .continuous),
+                    tint: (isHovered ? palette.destructive : palette.accent).opacity(0.22),
+                    interactive: true,
+                    reduceTransparency: reduceTransparency,
+                    fallbackColor: (isHovered ? palette.destructive : palette.accent).opacity(0.14)
+                )
+            }
+            .buttonStyle(.plain)
+            .onHover { isHovered = $0 }
+            .animation(reduceMotion ? VolKeyMotion.reduced : VolKeyMotion.hover, value: isHovered)
+            .accessibilityLabel(isHovered ? l10n.actionDisconnect : l10n.actionConnected)
+        } else if isConnecting {
+            uniformPillContainer {
+                connectingLabel
+            }
+            .volKeyLiquidGlass(
+                in: Capsule(style: .continuous),
+                reduceTransparency: reduceTransparency,
+                fallbackColor: palette.fallbackGlassFill
+            )
+        } else {
+            Button(action: onConnect) {
+                uniformPillContainer {
+                    Text(l10n.actionConnect)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .tracking(0.1)
+                        .foregroundStyle(palette.textPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .contentShape(Capsule(style: .continuous))
+                .volKeyLiquidGlass(
+                    in: Capsule(style: .continuous),
+                    interactive: true,
+                    reduceTransparency: reduceTransparency,
+                    fallbackColor: palette.fallbackGlassFill
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func uniformPillContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ZStack {
+            // Shared hidden sizing references guarantee identical capsule width across all states
+            connectedLabel(symbol: "checkmark", text: l10n.actionConnected)
+                .opacity(0)
+                .accessibilityHidden(true)
+            connectedLabel(symbol: "xmark", text: l10n.actionDisconnect)
+                .opacity(0)
+                .accessibilityHidden(true)
+
+            content()
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+    }
+
+    private var connectingLabel: some View {
+        ProgressView()
+            .controlSize(.small)
+            .scaleEffect(0.68)
+            .frame(width: 14, height: 14)
+            .accessibilityLabel(l10n.actionConnecting)
+    }
+
+    private func connectedLabel(symbol: String, text: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.system(size: 9.5, weight: .bold))
+            Text(text)
+                .font(.system(size: 11.5, weight: .semibold))
+                .tracking(0.1)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 }
