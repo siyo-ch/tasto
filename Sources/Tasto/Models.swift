@@ -172,7 +172,8 @@ struct PairedClassicDevice: Identifiable, Hashable, Codable {
         let keywords = [
             "iphone", "ipad", "phone", "tablet", "android",
             "pixel", "galaxy", "xiaomi", "redmi", "huawei",
-            "honor", "oppo", "vivo", "oneplus", "apple tv", "appletv"
+            "honor", "oppo", "vivo", "iqoo", "oneplus", "realme",
+            "apple tv", "appletv"
         ]
         return keywords.contains { lower.contains($0) }
     }

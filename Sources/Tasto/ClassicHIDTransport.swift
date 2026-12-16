@@ -176,9 +176,12 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         }
     }
 
-    func refreshPairedDevices(logResult: Bool = false) {
+    func refreshPairedDevices(logResult: Bool = false, force: Bool = false) {
         refreshHostInfo()
         guard !isRefreshingDevices else { return }
+        if !force, let last = lastRefreshDate, Date().timeIntervalSince(last) < 2.0 {
+            return
+        }
         isRefreshingDevices = true
         Task {
             defer { isRefreshingDevices = false }
@@ -603,9 +606,13 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
                 existing.failureReason = nil
                 session = existing
             } else {
-                let displayName = self.pairedDevices.first(where: { $0.id == key })?.name ?? device.name ?? rawAddress
+                let known = self.pairedDevices.first(where: { $0.id == key })
+                let displayName = known?.name ?? device.name ?? rawAddress
                 session = HIDSession(key: key, rawAddress: rawAddress, name: displayName)
                 self.sessions[key] = session
+                if known == nil {
+                    self.refreshPairedDevices()
+                }
             }
 
             self.scheduleTimeout(for: session)

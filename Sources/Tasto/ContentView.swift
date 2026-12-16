@@ -32,6 +32,7 @@ struct RemoteDeckView: View {
     @State private var keyboardSentRecently = false
     @State private var refreshedRecently = false
     @State private var bluetoothOpenedRecently = false
+    @State private var awaitingManualRefresh = false
     @State private var chipFeedbackResetTask: Task<Void, Never>?
 
     private var isConnected: Bool {
@@ -96,14 +97,18 @@ struct RemoteDeckView: View {
             if hotkeys.isAccessibilityTrusted && hotkeys.isEnabled && !hotkeys.isTapRunning {
                 hotkeys.start()
             }
+            hid.refreshPairedDevices()
         }
         .onChange(of: coordinator.lastFeedback?.id) { _, _ in
             guard let feedback = coordinator.lastFeedback else { return }
             triggerCommandHighlight(feedback.command)
         }
         .onChange(of: hid.isRefreshingDevices) { wasRefreshing, isRefreshing in
-            if wasRefreshing && !isRefreshing && showInspector {
-                flashChipFeedback(.refresh, duration: 1.1)
+            if wasRefreshing && !isRefreshing && awaitingManualRefresh {
+                awaitingManualRefresh = false
+                if showInspector {
+                    flashChipFeedback(.refresh, duration: 1.1)
+                }
             }
         }
         .onDisappear {
@@ -360,7 +365,7 @@ struct RemoteDeckView: View {
                 }
 
                 items.append(.item(title: l10n.menuRefreshDevices, symbolName: "arrow.clockwise") {
-                    hid.refreshPairedDevices(logResult: true)
+                    hid.refreshPairedDevices(logResult: true, force: true)
                 })
                 items.append(.item(title: l10n.menuOpenBluetoothSettings, symbolName: "gear") {
                     coordinator.openBluetoothSettings()
@@ -792,7 +797,8 @@ struct RemoteDeckView: View {
                         palette: palette
                     ) {
                         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
-                        hid.refreshPairedDevices(logResult: true)
+                        awaitingManualRefresh = true
+                        hid.refreshPairedDevices(logResult: true, force: true)
                     }
 
                     inspectorChipButton(

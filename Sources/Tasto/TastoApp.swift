@@ -196,6 +196,14 @@ final class TastoCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .merge(with: NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.hid.refreshPairedDevices()
+            }
+            .store(in: &cancellables)
+
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self else { return }
             self.hid.startService()
