@@ -5,6 +5,7 @@ import AppKit
 final class FloatingHUDModel: ObservableObject {
     enum Tone: Equatable {
         case active
+        case volumeDown
         case mute
         case connecting
         case warning
@@ -30,7 +31,15 @@ final class FloatingHUDController {
 
     func showCommand(_ command: MediaCommand, deviceName: String) {
         let l10n = L10n()
-        let tone: FloatingHUDModel.Tone = (command == .mute || command == .stop) ? .mute : .active
+        let tone: FloatingHUDModel.Tone
+        switch command {
+        case .mute, .stop:
+            tone = .mute
+        case .volumeDown:
+            tone = .volumeDown
+        default:
+            tone = .active
+        }
         present(
             symbolName: command.symbolName,
             title: l10n.commandHUDTitle(command),
@@ -246,6 +255,7 @@ private struct FloatingHUDView: View {
     private func toneColor(_ palette: TastoPalette) -> Color {
         switch model.tone {
         case .active: return palette.accent
+        case .volumeDown: return palette.volumeDown
         case .mute: return palette.destructive
         case .connecting: return palette.textPrimary
         case .warning: return palette.caution

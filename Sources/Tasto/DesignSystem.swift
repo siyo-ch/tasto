@@ -165,6 +165,20 @@ struct TastoPalette {
             : Color(red: 0.631, green: 0.384, blue: 0.027) // #A16207
     }
 
+    /// Warm orange ink for Volume Down HUD glyph and key highlight.
+    var volumeDown: Color {
+        isDark
+            ? Color(red: 0.984, green: 0.573, blue: 0.235) // #FB923C
+            : Color(red: 0.851, green: 0.373, blue: 0.024) // #D95F06
+    }
+
+    /// Brighter warm orange for Liquid Glass tints and acoustic wave meters on Volume Down.
+    var volumeDownTint: Color {
+        isDark
+            ? Color(red: 0.976, green: 0.522, blue: 0.165) // #F9852A
+            : Color(red: 0.918, green: 0.451, blue: 0.086) // #EA7316
+    }
+
     var hudFallbackFill: Color {
         isDark
             ? Color(red: 0.125, green: 0.133, blue: 0.153).opacity(0.94)
@@ -913,6 +927,7 @@ struct AcousticPulseStrip: View {
 
     @State private var pulseActive = false
     @State private var activeDirection: MediaCommand.PulseDirection = .center
+    @State private var activeCommand: MediaCommand?
     @State private var decayTask: Task<Void, Never>?
 
     private let barCount = 15
@@ -939,16 +954,17 @@ struct AcousticPulseStrip: View {
         .accessibilityHidden(true)
         .onChange(of: feedback?.id) { _, _ in
             guard let feedback else { return }
-            triggerPulse(direction: feedback.command.pulseDirection)
+            triggerPulse(command: feedback.command)
         }
         .onDisappear {
             decayTask?.cancel()
         }
     }
 
-    private func triggerPulse(direction: MediaCommand.PulseDirection) {
+    private func triggerPulse(command: MediaCommand) {
         decayTask?.cancel()
-        activeDirection = direction
+        activeCommand = command
+        activeDirection = command.pulseDirection
         pulseActive = true
 
         decayTask = Task { @MainActor in
@@ -994,7 +1010,8 @@ struct AcousticPulseStrip: View {
                 intensity = 0.40 + (1.0 - dist) * 0.60
             case .mute: intensity = 0.7
             }
-            return palette.accentTint.opacity(intensity)
+            let baseColor = (activeCommand == .volumeDown) ? palette.volumeDownTint : palette.accentTint
+            return baseColor.opacity(intensity)
         }
 
         if isConnected {

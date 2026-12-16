@@ -478,6 +478,7 @@ struct RemoteDeckView: View {
                             accessibilityTitle: l10n.commandHUDTitle(.volumeDown),
                             isEnabled: isConnected,
                             isHighlighted: highlightedCommand == .volumeDown,
+                            highlightTint: palette.volumeDown,
                             repeatOnHold: true
                         ) {
                             coordinator.send(.volumeDown, source: .ui)
