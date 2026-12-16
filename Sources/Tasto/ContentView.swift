@@ -62,13 +62,23 @@ struct RemoteDeckView: View {
         .padding(.top, surface == .window ? -26 : 0)
         .fixedSize(horizontal: false, vertical: true)
         .background {
+            if surface == .popover {
+                GeometryReader { proxy in
+                    PopoverWindowSizer(targetSize: proxy.size)
+                }
+                .allowsHitTesting(false)
+            } else {
+                MainWindowConfigurator()
+                    .allowsHitTesting(false)
+            }
+        }
+        .background {
             if reduceTransparency {
                 palette.windowTint.ignoresSafeArea()
             } else if surface == .window {
                 ZStack {
                     VisualEffectBackdrop(material: .hudWindow, blendingMode: .behindWindow)
                     palette.windowTint
-                    MainWindowConfigurator()
                 }
                 .allowsHitTesting(false)
                 .ignoresSafeArea()

@@ -277,6 +277,204 @@ struct MainWindowConfigurator: NSViewRepresentable {
     }
 }
 
+/// Keeps SwiftUI `MenuBarExtra(.window)` strictly matched to the dynamic SwiftUI content height
+/// while keeping the top edge anchored beneath the macOS menu bar.
+/// Works around the macOS SwiftUI bug where `MenuBarExtraWindow` expands when content grows
+/// (e.g. opening Settings) but refuses to shrink back when collapsed, vertically centering the
+/// shorter content with large empty gaps above and below.
+struct PopoverWindowSizer: NSViewRepresentable {
+    let targetSize: NSSize
+
+    func makeNSView(context: Context) -> PopoverWindowSizerView {
+        let view = PopoverWindowSizerView()
+        view.targetSize = targetSize
+        return view
+    }
+
+    func updateNSView(_ nsView: PopoverWindowSizerView, context: Context) {
+        nsView.targetSize = targetSize
+    }
+}
+
+final class PopoverWindowSizerView: NSView {
+    var targetSize: NSSize = .zero {
+        didSet {
+            if abs(oldValue.width - targetSize.width) > 0.5 || abs(oldValue.height - targetSize.height) > 0.5 {
+                scheduleResize()
+            }
+        }
+    }
+
+    private weak var observedWindow: NSWindow?
+    private var observers: [NSObjectProtocol] = []
+    private var anchoredTopY: CGFloat?
+    private var isAdjustingFrame = false
+    private var resizeWorkItem: DispatchWorkItem?
+    private var settleWorkItem: DispatchWorkItem?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        installObservers(for: window)
+        if let window {
+            anchoredTopY = window.frame.maxY
+        }
+        scheduleResize()
+    }
+
+    deinit {
+        removeObservers()
+    }
+
+    private func removeObservers() {
+        for token in observers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        observers.removeAll()
+        observedWindow = nil
+    }
+
+    private func installObservers(for newWindow: NSWindow?) {
+        guard observedWindow !== newWindow else { return }
+        removeObservers()
+        guard let newWindow else { return }
+        observedWindow = newWindow
+
+        let didBecomeKey = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification,
+            object: newWindow,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let win = self.window else { return }
+                // Capture the fresh top edge placed by macOS right under the menu bar on open.
+                self.anchoredTopY = win.frame.maxY
+                self.scheduleResize()
+            }
+        }
+
+        let didResignKey = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: newWindow,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.anchoredTopY = nil
+            }
+        }
+
+        let didChangeScreen = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeScreenNotification,
+            object: newWindow,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let win = self.window else { return }
+                self.anchoredTopY = win.frame.maxY
+                self.scheduleResize()
+            }
+        }
+
+        let didResize = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification,
+            object: newWindow,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isAdjustingFrame else { return }
+                self.scheduleResize()
+            }
+        }
+
+        observers = [didBecomeKey, didResignKey, didChangeScreen, didResize]
+    }
+
+    private func scheduleResize() {
+        resizeWorkItem?.cancel()
+        settleWorkItem?.cancel()
+
+        let immediate = DispatchWorkItem { [weak self] in
+            self?.applySizeIfNeeded()
+        }
+        resizeWorkItem = immediate
+        DispatchQueue.main.async(execute: immediate)
+
+        // Catch any deferred MenuBarExtraWindow layout pass that re-inflates the window frame.
+        let settle = DispatchWorkItem { [weak self] in
+            self?.applySizeIfNeeded()
+        }
+        settleWorkItem = settle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: settle)
+    }
+
+    private func applySizeIfNeeded() {
+        guard let window,
+              targetSize.width > 10,
+              targetSize.height > 10 else { return }
+
+        let desiredContentSize = NSSize(
+            width: ceil(targetSize.width),
+            height: ceil(targetSize.height)
+        )
+        let desiredFrameSize = window.frameRect(
+            forContentRect: NSRect(origin: .zero, size: desiredContentSize)
+        ).size
+
+        let currentFrame = window.frame
+        let topY = anchoredTopY ?? currentFrame.maxY
+
+        var newFrame = NSRect(
+            x: currentFrame.origin.x,
+            y: topY - desiredFrameSize.height,
+            width: desiredFrameSize.width,
+            height: desiredFrameSize.height
+        )
+
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            if newFrame.minY < visible.minY {
+                newFrame.origin.y = visible.minY
+            }
+            if newFrame.maxY > visible.maxY {
+                newFrame.origin.y = visible.maxY - newFrame.height
+            }
+        }
+
+        let needsUpdate = abs(currentFrame.width - newFrame.width) > 0.5
+            || abs(currentFrame.height - newFrame.height) > 0.5
+            || abs(currentFrame.origin.y - newFrame.origin.y) > 0.5
+        guard needsUpdate else { return }
+
+        isAdjustingFrame = true
+        defer { isAdjustingFrame = false }
+
+        // Release any high-water min/max constraints latched during previous expansion.
+        if window.contentMinSize.height > desiredContentSize.height {
+            window.contentMinSize = NSSize(
+                width: min(window.contentMinSize.width, desiredContentSize.width),
+                height: 1
+            )
+        }
+        if window.minSize.height > desiredFrameSize.height {
+            window.minSize = NSSize(
+                width: min(window.minSize.width, desiredFrameSize.width),
+                height: 1
+            )
+        }
+        if window.contentMaxSize.height < desiredContentSize.height {
+            window.contentMaxSize = NSSize(
+                width: max(window.contentMaxSize.width, desiredContentSize.width),
+                height: 10_000
+            )
+        }
+
+        window.setFrame(newFrame, display: true, animate: false)
+        window.contentView?.needsLayout = true
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.invalidateShadow()
+    }
+}
+
 // MARK: - Brand Mark (Matches Tasto.icon: Alabaster × Mid-Slate × Pure White Volume Tile)
 
 struct TastoMark: View {
