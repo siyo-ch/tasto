@@ -25,6 +25,7 @@ struct RemoteDeckView: View {
     @Environment(\.openWindow) private var openWindow
 
     @State private var showInspector = false
+    @State private var showPairingGuide = false
     @State private var inspectorTab: InspectorTab = .settings
     @State private var highlightedCommand: MediaCommand?
     @State private var highlightResetTask: Task<Void, Never>?
@@ -109,6 +110,11 @@ struct RemoteDeckView: View {
                 if showInspector {
                     flashChipFeedback(.refresh, duration: 1.1)
                 }
+            }
+        }
+        .onChange(of: hid.connectedCount) { oldCount, newCount in
+            if newCount > oldCount && showPairingGuide {
+                showPairingGuide = false
             }
         }
         .onDisappear {
@@ -275,48 +281,63 @@ struct RemoteDeckView: View {
             .padding(.bottom, 4)
 
             if devices.isEmpty {
-                emptyDeviceRow(palette: palette, l10n: l10n)
-                    .padding(.horizontal, TastoLayout.trayPadding)
-                    .padding(.bottom, TastoLayout.trayPadding)
+                VStack(spacing: 8) {
+                    emptyDeviceRow(palette: palette, l10n: l10n)
+                    if hid.hasCheckedBluetooth && hid.bluetoothPoweredOn {
+                        pairingGuideCard(palette: palette, l10n: l10n, dismissible: false)
+                    }
+                }
+                .padding(.horizontal, TastoLayout.trayPadding)
+                .padding(.bottom, TastoLayout.trayPadding)
             } else {
-                TastoGlassGroup(spacing: 6) {
-                    VStack(spacing: 0) {
-                        ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
-                            let snap = hid.snapshot(for: device.id)
-                            let state = snap?.state ?? .disconnected
-                            let isTargeted = coordinator.effectiveTargetAddresses.contains(device.id)
+                let hasFailed = devices.contains { hid.state(for: $0.id).isFailed }
 
-                            FindMyDeviceRow(
-                                device: device,
-                                state: state,
-                                latencyMs: snap?.lastLatencyMs,
-                                isTargeted: isTargeted,
-                                isBroadcast: coordinator.isBroadcastActive,
-                                showTargetBadge: hid.connectedCount >= 2 && state.isConnected,
-                                palette: palette,
-                                l10n: l10n,
-                                reduceMotion: reduceMotion,
-                                reduceTransparency: reduceTransparency,
-                                onSelectRow: {
-                                    if state.isConnected {
-                                        coordinator.selectConnectedTarget(device)
-                                    } else if !state.isConnecting {
-                                        coordinator.connect(device: device)
-                                    }
-                                },
-                                onConnect: { coordinator.connect(device: device) },
-                                onDisconnect: { coordinator.disconnect(device: device) }
-                            )
+                VStack(spacing: 8) {
+                    TastoGlassGroup(spacing: 6) {
+                        VStack(spacing: 0) {
+                            ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
+                                let snap = hid.snapshot(for: device.id)
+                                let state = snap?.state ?? .disconnected
+                                let isTargeted = coordinator.effectiveTargetAddresses.contains(device.id)
 
-                            // Apple Find My inset hairline separator aligned strictly with text column
-                            if index < devices.count - 1 {
-                                Rectangle()
-                                    .fill(palette.divider)
-                                    .frame(height: 0.5)
-                                    .padding(.leading, 44)
-                                    .padding(.trailing, 6)
+                                FindMyDeviceRow(
+                                    device: device,
+                                    state: state,
+                                    latencyMs: snap?.lastLatencyMs,
+                                    isTargeted: isTargeted,
+                                    isBroadcast: coordinator.isBroadcastActive,
+                                    showTargetBadge: hid.connectedCount >= 2 && state.isConnected,
+                                    palette: palette,
+                                    l10n: l10n,
+                                    reduceMotion: reduceMotion,
+                                    reduceTransparency: reduceTransparency,
+                                    onSelectRow: {
+                                        if state.isConnected {
+                                            coordinator.selectConnectedTarget(device)
+                                        } else if !state.isConnecting {
+                                            coordinator.connect(device: device)
+                                        }
+                                    },
+                                    onConnect: { coordinator.connect(device: device) },
+                                    onDisconnect: { coordinator.disconnect(device: device) }
+                                )
+
+                                // Apple Find My inset hairline separator aligned strictly with text column
+                                if index < devices.count - 1 {
+                                    Rectangle()
+                                        .fill(palette.divider)
+                                        .frame(height: 0.5)
+                                        .padding(.leading, 44)
+                                        .padding(.trailing, 6)
+                                }
                             }
                         }
+                    }
+
+                    if showPairingGuide {
+                        pairingGuideCard(palette: palette, l10n: l10n, dismissible: true)
+                    } else if hasFailed {
+                        failedPairingHintRow(palette: palette, l10n: l10n)
                     }
                 }
                 .padding(.horizontal, TastoLayout.trayPadding)
@@ -364,6 +385,9 @@ struct RemoteDeckView: View {
                     items.append(.separator)
                 }
 
+                items.append(.item(title: l10n.menuPairNewDevice, symbolName: "plus.circle") {
+                    showPairingGuide = true
+                })
                 items.append(.item(title: l10n.menuRefreshDevices, symbolName: "arrow.clockwise") {
                     hid.refreshPairedDevices(logResult: true, force: true)
                 })
@@ -417,26 +441,28 @@ struct RemoteDeckView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             if hid.hasCheckedBluetooth {
-                Button {
-                    coordinator.openBluetoothSettings()
-                } label: {
-                    Text(l10n.actionPair)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(palette.accent)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 13)
-                        .frame(height: 28)
-                        .contentShape(Capsule(style: .continuous))
-                        .tastoLiquidGlass(
-                            in: Capsule(style: .continuous),
-                            tint: palette.accentTint.opacity(0.20),
-                            interactive: true,
-                            reduceTransparency: reduceTransparency,
-                            fallbackColor: palette.accentSoftFill
-                        )
+                if !hid.bluetoothPoweredOn {
+                    Button {
+                        coordinator.openBluetoothSettings()
+                    } label: {
+                        Text(l10n.actionPair)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(palette.accent)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, 13)
+                            .frame(height: 28)
+                            .contentShape(Capsule(style: .continuous))
+                            .tastoLiquidGlass(
+                                in: Capsule(style: .continuous),
+                                tint: palette.accentTint.opacity(0.20),
+                                interactive: true,
+                                reduceTransparency: reduceTransparency,
+                                fallbackColor: palette.accentSoftFill
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -445,6 +471,199 @@ struct RemoteDeckView: View {
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 8)
+    }
+
+    private func pairingGuideCard(
+        palette: TastoPalette,
+        l10n: L10n,
+        dismissible: Bool
+    ) -> some View {
+        let hostDisplayName = (hid.hostName.isEmpty || hid.hostName == "—")
+            ? l10n.pairingDefaultHostName
+            : hid.hostName
+        let innerShape = RoundedRectangle(cornerRadius: TastoLayout.nestedRadius, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+
+                Text(l10n.pairingGuideTitle)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+
+                Spacer(minLength: 4)
+
+                if dismissible {
+                    Button {
+                        showPairingGuide = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(palette.textSecondary)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                pairingStepRow(number: "1", text: l10n.pairingGuideStep1, palette: palette)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    pairingStepRow(number: "2", text: l10n.pairingGuideStep2(hostName: hostDisplayName), palette: palette)
+                    Text(l10n.pairingGuideAndroidNote)
+                        .font(.system(size: 10, weight: .regular))
+                        .foregroundStyle(palette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 22)
+                }
+
+                pairingStepRow(number: "3", text: l10n.pairingGuideStep3, palette: palette)
+            }
+
+            Rectangle()
+                .fill(palette.divider)
+                .frame(height: 0.5)
+
+            HStack(alignment: .top, spacing: 5) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.textTertiary)
+                    .padding(.top, 1.5)
+
+                Text(l10n.pairingGuideRepairNote(hostName: hostDisplayName))
+                    .font(.system(size: 10, weight: .regular))
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            TastoGlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    Button {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+                        coordinator.openBluetoothSettings()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "dot.radiowaves.left.and.right")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(l10n.pairingGuideOpenSettings)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .foregroundStyle(palette.accent)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 26)
+                        .contentShape(Capsule(style: .continuous))
+                        .tastoLiquidGlass(
+                            in: Capsule(style: .continuous),
+                            tint: palette.accentTint.opacity(0.20),
+                            interactive: true,
+                            reduceTransparency: reduceTransparency,
+                            fallbackColor: palette.accentSoftFill
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+                        hid.refreshPairedDevices(logResult: true, force: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10, weight: .semibold))
+                                .rotationEffect(.degrees(hid.isRefreshingDevices ? 360 : 0))
+                                .animation(
+                                    hid.isRefreshingDevices && !reduceMotion
+                                        ? .linear(duration: 0.7).repeatForever(autoreverses: false)
+                                        : .default,
+                                    value: hid.isRefreshingDevices
+                                )
+                            Text(l10n.pairingGuideRefresh)
+                                .font(.system(size: 10.5, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 11)
+                        .frame(height: 26)
+                        .contentShape(Capsule(style: .continuous))
+                        .tastoLiquidGlass(
+                            in: Capsule(style: .continuous),
+                            interactive: !hid.isRefreshingDevices,
+                            reduceTransparency: reduceTransparency,
+                            fallbackColor: palette.fallbackGlassFill
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(hid.isRefreshingDevices)
+                }
+            }
+        }
+        .padding(10)
+        .background(innerShape.fill(palette.recessedTray))
+        .overlay(innerShape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
+    }
+
+    private func pairingStepRow(number: String, text: String, palette: TastoPalette) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(number)
+                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(palette.accent)
+                .frame(width: 16, height: 16)
+                .background(Circle().fill(palette.accentSoftFill))
+
+            Text(text)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func failedPairingHintRow(palette: TastoPalette, l10n: L10n) -> some View {
+        let innerShape = RoundedRectangle(cornerRadius: TastoLayout.nestedRadius, style: .continuous)
+
+        return HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(palette.caution)
+
+            Text(l10n.pairingFailedHint)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(palette.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                showPairingGuide = true
+            } label: {
+                Text(l10n.pairingFailedAction)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .contentShape(Capsule(style: .continuous))
+                    .tastoLiquidGlass(
+                        in: Capsule(style: .continuous),
+                        interactive: true,
+                        reduceTransparency: reduceTransparency,
+                        fallbackColor: palette.fallbackGlassFill
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(innerShape.fill(palette.recessedTray))
+        .overlay(innerShape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
 
     // MARK: - 3. Native Liquid Glass Remote Control Deck (Concentric 12pt Keys in 20pt Tray)

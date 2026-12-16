@@ -83,6 +83,7 @@ struct L10n: Sendable {
         t("开启后，按钮与全局快捷键同时控制所有已连接设备", "Control all connected devices simultaneously")
     }
     var menuOtherPairedSection: String { t("其他已配对设备", "Other Paired Devices") }
+    var menuPairNewDevice: String { t("配对新设备指引…", "Pair New Device…") }
     var menuConnectAll: String { t("连接列表内全部设备", "Connect All Listed Devices") }
     var menuDisconnectAll: String { t("断开全部设备", "Disconnect All Devices") }
     var menuRefreshDevices: String { t("刷新已配对设备", "Refresh Paired Devices") }
@@ -124,9 +125,33 @@ struct L10n: Sendable {
 
     var emptyNoDevicesTitle: String { t("未发现已配对设备", "No Paired Devices") }
     var emptyWaitingBluetoothTitle: String { t("等待蓝牙就绪…", "Waiting for Bluetooth…") }
-    var emptyPairHint: String { t("请先在系统蓝牙中配对 iPhone 或 iPad", "Pair your iPhone or iPad in Bluetooth Settings") }
+    var emptyPairHint: String { t("按下方步骤配对你的 iPhone / iPad / Android", "Follow the steps below to pair your phone or tablet") }
     var emptyBluetoothOffHint: String { t("Mac 蓝牙未开启", "Mac Bluetooth is turned off") }
     var emptyRequestingPermission: String { t("正在检测蓝牙状态…", "Checking Bluetooth status…") }
+
+    // MARK: - First-Time Pairing Guide
+
+    var pairingGuideTitle: String { t("首次配对指引", "Pair a New Device") }
+    var pairingGuideStep1: String {
+        t("打开 Mac「蓝牙设置」并保持页面开启（Mac 才会对外可见）。", "Open Mac Bluetooth Settings and keep it open so this Mac stays discoverable.")
+    }
+    func pairingGuideStep2(hostName: String) -> String {
+        t("在手机「设置 → 蓝牙」中搜索并配对「\(hostName)」。", "On your phone, open Settings → Bluetooth and pair with “\(hostName)”.")
+    }
+    var pairingGuideAndroidNote: String {
+        t("Android（如 vivo / 小米）：配对后在蓝牙详情确认已开启「输入设备」。", "Android: enable “Input device” in this Mac’s Bluetooth details if shown.")
+    }
+    var pairingGuideStep3: String {
+        t("回到 Tasto，新设备会自动出现，点击「连接」即可控制。", "Return to Tasto — the device appears automatically, then click Connect.")
+    }
+    func pairingGuideRepairNote(hostName: String) -> String {
+        t("此前未开 Tasto 配对过导致连不上？先在手机蓝牙「忽略\(hostName)」，保持 Tasto 运行后重配。", "Paired before installing Tasto and can’t connect? Forget “\(hostName)” on your phone, then re-pair while Tasto is running.")
+    }
+    var pairingGuideOpenSettings: String { t("打开 Mac 蓝牙设置", "Open Bluetooth Settings") }
+    var pairingGuideRefresh: String { t("刷新列表", "Refresh") }
+    var pairingFailedHint: String { t("连不上？可能需要重新配对", "Can’t connect? May need re-pairing") }
+    var pairingFailedAction: String { t("查看指引", "Guide") }
+    var pairingDefaultHostName: String { t("这台 Mac", "this Mac") }
 
     // MARK: - Remote Deck
 
