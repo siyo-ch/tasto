@@ -102,7 +102,9 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
         var connectionTimeout: DispatchWorkItem?
         var pendingACL: ACLRequest?
-        var pendingReleaseWorkItem: DispatchWorkItem?
+        var commandQueue: [MediaCommand] = []
+        var isDrainingQueue = false
+        var pulseWorkItem: DispatchWorkItem?
         let writeQueue: DispatchQueue
 
         var isReadyToSend: Bool {
@@ -400,8 +402,10 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         session.connectionTimeout?.cancel()
         session.connectionTimeout = nil
         session.pendingACL = nil
-        session.pendingReleaseWorkItem?.cancel()
-        session.pendingReleaseWorkItem = nil
+        session.pulseWorkItem?.cancel()
+        session.pulseWorkItem = nil
+        session.commandQueue.removeAll()
+        session.isDrainingQueue = false
 
         let channels = [session.interruptChannel, session.controlChannel].compactMap { $0 }
         session.interruptChannel = nil
@@ -468,31 +472,75 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         return delivered
     }
 
-    private func send(_ command: MediaCommand, to session: HIDSession) {
-        guard let interrupt = session.interruptChannel, session.isReadyToSend else { return }
+    private static let hidPressDuration: TimeInterval = 0.028
+    private static let hidReleaseGap: TimeInterval = 0.032
+    private static let maxQueuedVolumeSteps = 12
 
-        if let pending = session.pendingReleaseWorkItem {
-            pending.cancel()
-            writeReport([0xA1, 0x01, 0x00], on: interrupt, session: session, label: "RELEASE before repeat")
+    private func send(_ command: MediaCommand, to session: HIDSession) {
+        guard session.isReadyToSend else { return }
+
+        // Drop opposite-direction queued volume steps so direction reversal feels instant.
+        if command == .volumeUp {
+            session.commandQueue.removeAll { $0 == .volumeDown }
+        } else if command == .volumeDown {
+            session.commandQueue.removeAll { $0 == .volumeUp }
+        } else if command == .mute {
+            session.commandQueue.removeAll { $0 == .volumeUp || $0 == .volumeDown }
         }
+
+        if command == .volumeUp || command == .volumeDown {
+            let queuedSame = session.commandQueue.filter { $0 == command }.count
+            guard queuedSame < Self.maxQueuedVolumeSteps else { return }
+        }
+
+        session.commandQueue.append(command)
+        if !session.isDrainingQueue {
+            drainNextCommand(for: session.key)
+        }
+    }
+
+    private func drainNextCommand(for key: String) {
+        guard let session = sessions[key],
+              let interrupt = session.interruptChannel,
+              session.isReadyToSend else {
+            sessions[key]?.isDrainingQueue = false
+            sessions[key]?.commandQueue.removeAll()
+            return
+        }
+
+        guard !session.commandQueue.isEmpty else {
+            session.isDrainingQueue = false
+            return
+        }
+
+        session.isDrainingQueue = true
+        let command = session.commandQueue.removeFirst()
 
         // HIDP DATA (0xA0) | INPUT (0x01) = 0xA1, Report ID = 0x01, Consumer bitmask
         let pressPacket: [UInt8] = [0xA1, 0x01, command.consumerBitmask]
         writeReport(pressPacket, on: interrupt, session: session, label: "PRESS \(command.rawValue)")
 
-        // Release all consumer buttons after 35ms (clean single step on iOS)
-        let key = session.key
-        let releaseItem = DispatchWorkItem { [weak self] in
+        // Hold PRESS for 28ms, then send RELEASE and wait 32ms before the next PRESS so iOS/Android
+        // always sees a distinct 0 -> 1 rising edge across Bluetooth ACL intervals (critical for knobs).
+        let releaseWork = DispatchWorkItem { [weak self] in
             guard let self,
                   let liveSession = self.sessions[key],
                   let ch = liveSession.interruptChannel,
                   liveSession.isInterruptChannelOpen else { return }
-            liveSession.pendingReleaseWorkItem = nil
+
             let releasePacket: [UInt8] = [0xA1, 0x01, 0x00]
             self.writeReport(releasePacket, on: ch, session: liveSession, label: "RELEASE \(command.rawValue)")
+
+            let nextWork = DispatchWorkItem { [weak self] in
+                guard let self, let s = self.sessions[key] else { return }
+                s.pulseWorkItem = nil
+                self.drainNextCommand(for: key)
+            }
+            liveSession.pulseWorkItem = nextWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.hidReleaseGap, execute: nextWork)
         }
-        session.pendingReleaseWorkItem = releaseItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.035, execute: releaseItem)
+        session.pulseWorkItem = releaseWork
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hidPressDuration, execute: releaseWork)
     }
 
     private func writeReport(

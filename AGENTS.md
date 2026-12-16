@@ -16,7 +16,8 @@ open build/Tasto.app
 
 ## Permissions & Code Signing
 
-- **Accessibility (`CGEventTap`)**: `Sources/Tasto/GlobalHotkeyMonitor.swift` intercepts `NX_SYSDEFINED` media/volume keys via an active `CGEventTap` so modifier combinations (`⌥` / `⌃` / `⌃⌥` + volume/media keys or external rotary knobs) control remote devices without changing Mac volume or stealing focus.
+- **Accessibility (`CGEventTap`)**: `Sources/Tasto/GlobalHotkeyMonitor.swift` intercepts `NX_SYSDEFINED` media/volume keys via an active `CGEventTap` (and observes pass-through `flagsChanged` events) so modifier combinations (`⌥` / `⌃` / `⌃⌥` + volume/media keys or external rotary knobs) control remote devices without changing Mac volume or stealing focus. Because macOS suppresses hardware `NX_SYSDEFINED` auto-repeat while `Option` is held, keep the software hold-repeat timer active between `0x0A` (`keyDown`) and `0x0B` (`keyUp`) / modifier release.
+- **HID pulse pacing (rotary knobs & hold-repeat)**: Never cancel a pending HID `RELEASE` to send `RELEASE` + `PRESS` back-to-back with 0 ms spacing — iOS/iPadOS coalesces <15 ms release gaps across Classic BT ACL intervals and drops subsequent steps. Keep the per-session serial queue in `Sources/Tasto/ClassicHIDTransport.swift` (`28 ms` press hold + `32 ms` release gap, flushing opposite-direction queued steps on reversal).
 - **TCC persistence**: Changing the bundle path, signing certificate, or falling back to ad-hoc signing invalidates macOS Accessibility trust even if the toggle still looks enabled in System Settings. Re-grant by removing and re-adding `Tasto` in *System Settings → Privacy & Security → Accessibility*.
 - **System Settings deep links**: Use `NSWorkspace.OpenConfiguration` with `activates = true` (and fallback URLs / error logging) when opening Bluetooth or Accessibility settings (`TastoApp.swift`, `GlobalHotkeyMonitor.swift`).
 

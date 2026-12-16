@@ -87,9 +87,11 @@ final class FloatingHUDController {
         model.pulseToken = UUID()
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        hudPanel.orderFrontRegardless()
-        withAnimation(reduceMotion ? TastoMotion.reduced : TastoMotion.hudEnter) {
-            model.isVisible = true
+        if !hudPanel.isVisible || !model.isVisible {
+            hudPanel.orderFrontRegardless()
+            withAnimation(reduceMotion ? TastoMotion.reduced : TastoMotion.hudEnter) {
+                model.isVisible = true
+            }
         }
 
         let hideTask = DispatchWorkItem { [weak self] in
