@@ -1,0 +1,47 @@
+# AGENTS.md
+
+Project guidelines, architecture invariants, and macOS/Bluetooth pitfalls for **Tasto** (macOS 14+ Classic Bluetooth HID media/volume remote).
+
+## Build & Run
+
+```bash
+pkill -x Tasto 2>/dev/null || true
+bash scripts/build-app.sh        # debug (default)
+open build/Tasto.app
+```
+
+- Release build: `bash scripts/build-app.sh release`
+- Always terminate any previously running `Tasto` process before rebuilding and launching `build/Tasto.app` so LaunchServices does not reuse an older instance.
+- `scripts/build-app.sh` compiles `Resources/Tasto.icon` via `xcrun actool` and signs with the local `Apple Development` identity (unsandboxed) when available so macOS TCC remembers Accessibility and Bluetooth permissions across rebuilds. Set `TASTO_SIGN_IDENTITY=-` only when forcing ad-hoc signing.
+
+## Permissions & Code Signing
+
+- **Accessibility (`CGEventTap`)**: `Sources/Tasto/GlobalHotkeyMonitor.swift` intercepts `NX_SYSDEFINED` media/volume keys via an active `CGEventTap` so modifier combinations (`⌥` / `⌃` / `⌃⌥` + volume/media keys or external rotary knobs) control remote devices without changing Mac volume or stealing focus.
+- **TCC persistence**: Changing the bundle path, signing certificate, or falling back to ad-hoc signing invalidates macOS Accessibility trust even if the toggle still looks enabled in System Settings. Re-grant by removing and re-adding `Tasto` in *System Settings → Privacy & Security → Accessibility*.
+- **System Settings deep links**: Use `NSWorkspace.OpenConfiguration` with `activates = true` (and fallback URLs / error logging) when opening Bluetooth or Accessibility settings (`TastoApp.swift`, `GlobalHotkeyMonitor.swift`).
+
+## Classic Bluetooth HID & macOS 27 `IOBluetooth` Invariants
+
+- **Paired-device prerequisite**: `Sources/Tasto/ClassicHIDTransport.swift` only connects to devices already paired at the macOS Bluetooth level (`device.isPaired()`).
+- **Keep paired-device enumeration out-of-process**: On macOS 27, enumerating dual-mode peers inside the main process can make `IOBluetoothDevice.isConnected()` report BLE state even after a Classic ACL link is established. Keep discovery isolated in the `--list-paired-devices` child process in `Sources/Tasto/PairedDeviceDiscovery.swift`; only pass `Codable` value types over stdout, and never run the raw executable outside its `.app` bundle.
+- **SDP & L2CAP ordering**:
+  - Publish the HID SDP record (`IOBluetoothSDPServiceRecord`) *before* registering incoming L2CAP open notifications on PSM `0x0011` (Control) and `0x0013` (Interrupt) on the active main runloop.
+  - Always open and confirm the Classic ACL connection (`openConnection`) *before* opening outgoing L2CAP channels; never call outgoing L2CAP when `device.isConnected()` is false (avoids synchronous baseband retry deadlocks on macOS 27).
+  - Always re-attach `channel.setDelegate(self)` on the returned channel after `openL2CAPChannelAsync`, because macOS 27 may return a different channel instance.
+- **HID Profile Mode & Soft Keyboard (`Eject 0xB8`)**:
+  - Default `pureConsumerRemote` (`CoD 0x00250C`, subclass `0x0C`) keeps the iOS/iPadOS on-screen virtual keyboard visible.
+  - Switching to `pureConsumerKeyboardCoD` (`0x002540`) restarts SDP and disconnects active sessions. Because macOS caps `setClassOfDevice` duration (30–120s), keep the 60s refresh timer active. If a remote phone caches old SDP/CoD metadata after switching modes, forget and re-pair on the phone.
+  - The inspector **Keyboard** (`ejectKeyboardToggle`) action sends Consumer Usage `0xB8` (Eject); it only affects a connected iOS/iPadOS device whose virtual keyboard is currently suppressed by a hardware keyboard profile.
+
+## SwiftUI & macOS 26/27 Liquid Glass UI Pitfalls
+
+- **`MenuBarExtra(.window)` resizing**: macOS `MenuBarExtraWindow` expands when dynamic content grows (e.g., opening the Settings inspector) but fails to shrink back when collapsed, vertically centering shorter `.fixedSize` content and exposing transparent gaps above and below. Keep `PopoverWindowSizer` (`Sources/Tasto/DesignSystem.swift`) wired to `GeometryReader` for `surface == .popover` so the window frame shrinks cleanly, releases latched `contentMinSize`/`minSize`, preserves the top-edge anchor (`maxY`) right below the menu bar, and calls `invalidateShadow()`.
+- **Popup menus on Liquid Glass buttons**: Never use `.overlay { Menu { ... } label: { Color.clear } .menuStyle(.borderlessButton) .opacity(0.02) }`. On macOS 26/27, an empty `Color.clear` borderless menu collapses to ~`6×14pt` and low alpha causes AppKit `NSView.hitTest` to skip it completely. Always reuse `NativePopupMenuButton` (`Sources/Tasto/DesignSystem.swift`) — a real `.plain` SwiftUI `Button` with interactive `.tastoLiquidGlass(...)` presenting a native AppKit `NSMenu` via a flipped, non-hit-testing anchor view (used by `+` and the `⌥` modifier keycap).
+- **Disabled state on Liquid Glass**: Outer `.opacity(...)` applied outside `.tastoLiquidGlass(...)` / `.glassEffect(...)` does not visually dim foreground text/icons on macOS 26/27. Always switch `foregroundStyle` inside the button label (e.g., `palette.textTertiary.opacity(0.65)`) alongside `interactive: isEnabled` and `.disabled(!isEnabled)`.
+- **Hit-testing hygiene**: Keep `.allowsHitTesting(false)` on decorative `.overlay(shape.strokeBorder(...))` layers and background `NSViewRepresentable` helpers (`VisualEffectBackdrop`, `MainWindowConfigurator`, `PopoverWindowSizer`).
+- **Action feedback**: Inspector utility buttons (`Keyboard`, `Refresh`, `Bluetooth`) should always provide immediate visual/haptic feedback and log user-initiated refreshes/settings launches to `LogStore`.
+
+## Release & Distribution
+
+- **Direct distribution only (no App Sandbox)**: Active `CGEventTap` volume interception and Classic Bluetooth HID SDP publication require an unsandboxed app, which is incompatible with Mac App Store sandboxing. Ship signed with **Developer ID Application** + **Hardened Runtime** + **Apple Notarization** in a `.dmg`.
+- Before cutting a release, build with `bash scripts/build-app.sh release` (not default `debug`) and bump `CFBundleShortVersionString` / `CFBundleVersion` in `Resources/Info.plist`.
