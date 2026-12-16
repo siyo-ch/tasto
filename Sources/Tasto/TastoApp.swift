@@ -47,6 +47,11 @@ final class TastoCoordinator: ObservableObject {
             UserDefaults.standard.set(showHUD, forKey: Self.showHUDDefaultsKey)
         }
     }
+    @Published var hasCompletedOnboarding: Bool {
+        didSet {
+            UserDefaults.standard.set(hasCompletedOnboarding, forKey: Self.onboardingCompletedDefaultsKey)
+        }
+    }
 
     private var cancellables = Set<AnyCancellable>()
     private var pendingHotkeyCommand: (command: MediaCommand, date: Date)?
@@ -57,6 +62,7 @@ final class TastoCoordinator: ObservableObject {
     private static let showHUDDefaultsKey = "tasto.showHUD"
     private static let modifierDefaultsKey = "tasto.hotkeyModifier"
     private static let hotkeysEnabledDefaultsKey = "tasto.hotkeysEnabled"
+    private static let onboardingCompletedDefaultsKey = "tasto.hasCompletedOnboarding"
 
     // MARK: - Multi-Device Curated Views & Routing
 
@@ -172,6 +178,12 @@ final class TastoCoordinator: ObservableObject {
             self.showHUD = UserDefaults.standard.bool(forKey: Self.showHUDDefaultsKey)
         }
 
+        if UserDefaults.standard.object(forKey: Self.onboardingCompletedDefaultsKey) == nil {
+            self.hasCompletedOnboarding = !savedPins.isEmpty
+        } else {
+            self.hasCompletedOnboarding = UserDefaults.standard.bool(forKey: Self.onboardingCompletedDefaultsKey)
+        }
+
         logStore.log(.system, "Tasto initialized (Multi-Device Classic BT HID ready).")
 
         hid.$connectedDevices
@@ -180,6 +192,9 @@ final class TastoCoordinator: ObservableObject {
                 guard let self else { return }
                 for dev in connected {
                     self.pinDevice(address: dev.id)
+                }
+                if !connected.isEmpty && !self.hasCompletedOnboarding {
+                    self.hasCompletedOnboarding = true
                 }
                 if let sel = self.selectedTargetAddress, connected.contains(where: { $0.id == sel }) {
                     // Keep active selection

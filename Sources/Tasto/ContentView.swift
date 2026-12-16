@@ -113,8 +113,11 @@ struct RemoteDeckView: View {
             }
         }
         .onChange(of: hid.connectedCount) { oldCount, newCount in
-            if newCount > oldCount && showPairingGuide {
+            if newCount > oldCount {
                 showPairingGuide = false
+                if !coordinator.hasCompletedOnboarding {
+                    coordinator.hasCompletedOnboarding = true
+                }
             }
         }
         .onDisappear {
@@ -334,7 +337,7 @@ struct RemoteDeckView: View {
                         }
                     }
 
-                    if showPairingGuide {
+                    if showPairingGuide || (!coordinator.hasCompletedOnboarding && !hid.isReadyToSend) {
                         pairingGuideCard(palette: palette, l10n: l10n, dismissible: true)
                     } else if hasFailed {
                         failedPairingHintRow(palette: palette, l10n: l10n)
@@ -498,6 +501,9 @@ struct RemoteDeckView: View {
                 if dismissible {
                     Button {
                         showPairingGuide = false
+                        if !coordinator.hasCompletedOnboarding {
+                            coordinator.hasCompletedOnboarding = true
+                        }
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 9.5, weight: .semibold))
@@ -860,39 +866,48 @@ struct RemoteDeckView: View {
                     .frame(height: 0.5)
                     .padding(.horizontal, TastoLayout.cardPadding)
 
-                HStack(spacing: 8) {
-                    Image(systemName: "hand.raised")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(palette.textSecondary)
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "hand.raised")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(palette.textSecondary)
 
-                    Text(l10n.accessibilityRequired)
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Button {
-                        hotkeys.isEnabled = true
-                        hotkeys.requestAccessibilityPermission()
-                        hotkeys.openAccessibilitySettings()
-                    } label: {
-                        Text(l10n.accessibilityGrant)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(palette.textPrimary)
+                        Text(l10n.accessibilityRequired)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(palette.textSecondary)
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 10)
-                            .frame(height: 24)
-                            .contentShape(Capsule(style: .continuous))
-                            .tastoLiquidGlass(
-                                in: Capsule(style: .continuous),
-                                interactive: true,
-                                reduceTransparency: reduceTransparency,
-                                fallbackColor: palette.fallbackGlassFill
-                            )
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button {
+                            hotkeys.isEnabled = true
+                            hotkeys.requestAccessibilityPermission()
+                            hotkeys.openAccessibilitySettings()
+                        } label: {
+                            Text(l10n.accessibilityGrant)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(palette.textPrimary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 10)
+                                .frame(height: 24)
+                                .contentShape(Capsule(style: .continuous))
+                                .tastoLiquidGlass(
+                                    in: Capsule(style: .continuous),
+                                    interactive: true,
+                                    reduceTransparency: reduceTransparency,
+                                    fallbackColor: palette.fallbackGlassFill
+                                )
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+
+                    if hotkeys.isEnabled {
+                        Text(l10n.accessibilityMacOS27Hint)
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(palette.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(.horizontal, TastoLayout.cardPadding)
                 .padding(.vertical, 8)

@@ -194,6 +194,9 @@ struct L10n: Sendable {
     var hotkeyIdleSubtitle: String { t("普通音量键仍控制 Mac", "Standard keys control Mac") }
     var hotkeyModifierHelp: String { t("点击切换修饰键（Option / Control）", "Change modifier key (Option / Control)") }
     var accessibilityRequired: String { t("需开启「辅助功能」才能监听组合键", "Accessibility permission required") }
+    var accessibilityMacOS27Hint: String {
+        t("系统设置中可能显示为「设备控制与数据访问」；若开关已开仍提示，请先点 − 删除旧项再重新添加。", "Shown as “Device Control and Data Access” on macOS 27. If already enabled, remove (−) and re-add Tasto.")
+    }
     var accessibilityGrant: String { t("去授权", "Grant") }
 
     // MARK: - Inspector & Settings
