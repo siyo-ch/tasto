@@ -91,6 +91,12 @@ struct RemoteDeckView: View {
                 .ignoresSafeArea()
             }
         }
+        .onAppear {
+            hotkeys.refreshAccessibilityStatus()
+            if hotkeys.isAccessibilityTrusted && hotkeys.isEnabled && !hotkeys.isTapRunning {
+                hotkeys.start()
+            }
+        }
         .onChange(of: coordinator.lastFeedback?.id) { _, _ in
             guard let feedback = coordinator.lastFeedback else { return }
             triggerCommandHighlight(feedback.command)
@@ -642,6 +648,7 @@ struct RemoteDeckView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button {
+                        hotkeys.isEnabled = true
                         hotkeys.requestAccessibilityPermission()
                         hotkeys.openAccessibilitySettings()
                     } label: {

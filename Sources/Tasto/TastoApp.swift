@@ -16,6 +16,13 @@ final class TastoCoordinator: ObservableObject {
            let savedModifier = HotkeyModifier(rawValue: savedRaw) {
             monitor.modifier = savedModifier
         }
+        let hasSavedEnabled = UserDefaults.standard.object(forKey: Self.hotkeysEnabledDefaultsKey) != nil
+        let shouldEnable = hasSavedEnabled
+            ? UserDefaults.standard.bool(forKey: Self.hotkeysEnabledDefaultsKey)
+            : monitor.isAccessibilityTrusted
+        if shouldEnable {
+            monitor.isEnabled = true
+        }
         return monitor
     }()
 
@@ -49,6 +56,7 @@ final class TastoCoordinator: ObservableObject {
     private static let pinnedDevicesDefaultsKey = "tasto.pinnedDevices"
     private static let showHUDDefaultsKey = "tasto.showHUD"
     private static let modifierDefaultsKey = "tasto.hotkeyModifier"
+    private static let hotkeysEnabledDefaultsKey = "tasto.hotkeysEnabled"
 
     // MARK: - Multi-Device Curated Views & Routing
 
@@ -196,6 +204,12 @@ final class TastoCoordinator: ObservableObject {
                 .dropFirst()
                 .sink { newMod in
                     UserDefaults.standard.set(newMod.rawValue, forKey: Self.modifierDefaultsKey)
+                }
+                .store(in: &self.cancellables)
+            self.hotkeys.$isEnabled
+                .dropFirst()
+                .sink { enabled in
+                    UserDefaults.standard.set(enabled, forKey: Self.hotkeysEnabledDefaultsKey)
                 }
                 .store(in: &self.cancellables)
         }
