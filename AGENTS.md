@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Project guidelines, architecture invariants, and macOS/Bluetooth pitfalls for **Tasto** (macOS 14+ Classic Bluetooth HID media/volume remote).
+Project guidelines, architecture invariants, and macOS/Bluetooth pitfalls for **Tasto** (Apple silicon · macOS 26+ Classic Bluetooth HID media/volume remote).
 
 ## Build & Run
 

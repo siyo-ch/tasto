@@ -37,7 +37,7 @@ if [[ -d "$ROOT_DIR/Resources/Tasto.icon" ]]; then
     --enable-on-demand-resources NO \
     --development-region en \
     --target-device mac \
-    --minimum-deployment-target 14.0 \
+    --minimum-deployment-target 26.0 \
     --platform macosx
   rm -f "$BUILD_DIR/icon-partial-info.plist"
 fi
