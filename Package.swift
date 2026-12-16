@@ -19,7 +19,8 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("AppKit")
             ]
-        )
+        ),
+        .testTarget(name: "TastoTests", dependencies: ["Tasto"])
     ],
     swiftLanguageModes: [.v5]
 )
