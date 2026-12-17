@@ -208,6 +208,24 @@ struct L10n: Sendable {
     var hudSettingSubtitle: String { t("按键时在屏幕下方轻提示", "Floating pill on key press") }
     var hudPreview: String { t("预览", "Preview") }
 
+    var launchAtLoginTitle: String { t("登录时启动", "Launch at Login") }
+    var launchAtLoginSubtitle: String { t("开机自动在菜单栏运行", "Start automatically in menu bar") }
+    var launchAtLoginNeedsApproval: String { t("需在系统「登录项」中允许", "Approve in System Settings → Login Items") }
+    var launchAtLoginOpenSettings: String { t("去允许", "Approve") }
+    var launchAtLoginMoveToAppsHint: String { t("请先将 Tasto 移至「应用程序」文件夹", "Move Tasto to Applications first") }
+
+    func updatesTitle(version: String) -> String { t("检查更新 · v\(version)", "Updates · v\(version)") }
+    var updatesAutoSubtitle: String { t("自动检查新版本提醒", "Notify when a new version is out") }
+    var updatesChecking: String { t("正在检查…", "Checking…") }
+    var updatesUpToDate: String { t("已是最新版本", "Up to date") }
+    var updatesFailed: String { t("检查失败，请稍后重试", "Check failed · try again later") }
+    func updatesAvailableSubtitle(version: String) -> String { t("发现新版本 v\(version)", "v\(version) available") }
+    var updatesCheckAction: String { t("检查", "Check") }
+    var updatesDownloadAction: String { t("去下载", "Download") }
+    func updateBannerTitle(version: String) -> String { t("新版本 v\(version) 已发布", "Tasto v\(version) is available") }
+    var updateBannerSubtitle: String { t("前往 Creem 客户中心免费下载覆盖升级", "Download free update from Creem Customer Portal") }
+    var updateBannerDismissHelp: String { t("忽略此版本提醒", "Dismiss update notice") }
+
     var hidProfileTitle: String { t("HID 设备模式", "HID Profile") }
     var hidProfileRemote: String { t("遥控器（推荐）", "Remote (Default)") }
     var hidProfileKeyboard: String { t("键盘 CoD", "Keyboard CoD") }

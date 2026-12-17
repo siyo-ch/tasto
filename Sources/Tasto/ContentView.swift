@@ -17,6 +17,8 @@ struct RemoteDeckView: View {
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     @ObservedObject var logger: LogStore
+    @ObservedObject var launchAtLogin: LaunchAtLoginController
+    @ObservedObject var updater: UpdateChecker
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -49,6 +51,15 @@ struct RemoteDeckView: View {
             headerBar(palette: palette, l10n: l10n)
 
             VStack(spacing: TastoLayout.sectionGap) {
+                if updater.shouldShowBanner, let newVersion = updater.availableVersion {
+                    updateBannerCard(
+                        version: newVersion,
+                        notes: updater.availableNotes,
+                        palette: palette,
+                        l10n: l10n
+                    )
+                }
+
                 deviceStageCard(palette: palette, l10n: l10n)
                 remoteDeckTray(palette: palette, l10n: l10n)
                 hotkeyDockCard(palette: palette, l10n: l10n)
@@ -99,6 +110,7 @@ struct RemoteDeckView: View {
                 hotkeys.start()
             }
             hid.refreshPairedDevices()
+            launchAtLogin.refresh()
         }
         .onChange(of: coordinator.lastFeedback?.id) { _, _ in
             guard let feedback = coordinator.lastFeedback else { return }
@@ -989,6 +1001,18 @@ struct RemoteDeckView: View {
                 .fill(palette.divider)
                 .frame(height: 0.5)
 
+            launchAtLoginRow(palette: palette, l10n: l10n)
+
+            Rectangle()
+                .fill(palette.divider)
+                .frame(height: 0.5)
+
+            updatesRow(palette: palette, l10n: l10n)
+
+            Rectangle()
+                .fill(palette.divider)
+                .frame(height: 0.5)
+
             HStack {
                 Text(l10n.hidProfileTitle)
                     .font(.system(size: 12, weight: .medium))
@@ -1058,6 +1082,7 @@ struct RemoteDeckView: View {
                     palette: palette
                 )
                 telemetryItem(title: "PEERS", value: "\(hid.pairedDevices.count)", palette: palette)
+                telemetryItem(title: "VER", value: updater.currentVersion, palette: palette)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -1066,6 +1091,210 @@ struct RemoteDeckView: View {
                 RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous)
                     .fill(palette.recessedTray)
             )
+        }
+    }
+
+    private func updateBannerCard(
+        version: String,
+        notes: String,
+        palette: TastoPalette,
+        l10n: L10n
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
+        return HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(palette.accent)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(l10n.updateBannerTitle(version: version))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text(notes.isEmpty ? l10n.updateBannerSubtitle : notes)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(palette.textSecondary)
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                updater.openDownloadPortal()
+            } label: {
+                Text(l10n.updatesDownloadAction)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(palette.accent)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .contentShape(Capsule(style: .continuous))
+                    .tastoLiquidGlass(
+                        in: Capsule(style: .continuous),
+                        tint: palette.accentTint.opacity(0.20),
+                        interactive: true,
+                        reduceTransparency: reduceTransparency,
+                        fallbackColor: palette.accentSoftFill
+                    )
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                updater.dismissBanner()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(palette.textTertiary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.updateBannerDismissHelp)
+        }
+        .padding(.horizontal, TastoLayout.cardPadding)
+        .padding(.vertical, 9)
+        .background(shape.fill(palette.sectionFill))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(palette.accent.opacity(0.28), lineWidth: 0.75).allowsHitTesting(false))
+    }
+
+    private func launchAtLoginRow(palette: TastoPalette, l10n: L10n) -> some View {
+        let subtitle: String
+        let subtitleColor: Color
+        if launchAtLogin.requiresApproval {
+            subtitle = l10n.launchAtLoginNeedsApproval
+            subtitleColor = palette.caution
+        } else if launchAtLogin.statusError != nil {
+            subtitle = l10n.launchAtLoginMoveToAppsHint
+            subtitleColor = palette.caution
+        } else {
+            subtitle = l10n.launchAtLoginSubtitle
+            subtitleColor = palette.textSecondary
+        }
+
+        let binding = Binding<Bool>(
+            get: { launchAtLogin.isEnabled },
+            set: { launchAtLogin.setEnabled($0) }
+        )
+
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(l10n.launchAtLoginTitle)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(subtitleColor)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+
+            if launchAtLogin.requiresApproval {
+                Button {
+                    launchAtLogin.openLoginItemsSettings()
+                } label: {
+                    Text(l10n.launchAtLoginOpenSettings)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.caution)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .contentShape(Capsule(style: .continuous))
+                        .tastoLiquidGlass(
+                            in: Capsule(style: .continuous),
+                            tint: palette.caution.opacity(0.18),
+                            interactive: true,
+                            reduceTransparency: reduceTransparency,
+                            fallbackColor: palette.fallbackGlassFill
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Toggle("", isOn: binding)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(palette.accentTint)
+        }
+    }
+
+    private func updatesRow(palette: TastoPalette, l10n: L10n) -> some View {
+        let subtitle: String
+        let subtitleColor: Color
+        switch updater.state {
+        case .idle:
+            subtitle = l10n.updatesAutoSubtitle
+            subtitleColor = palette.textSecondary
+        case .checking:
+            subtitle = l10n.updatesChecking
+            subtitleColor = palette.textSecondary
+        case .upToDate:
+            subtitle = l10n.updatesUpToDate
+            subtitleColor = palette.accent
+        case let .available(version, _):
+            subtitle = l10n.updatesAvailableSubtitle(version: version)
+            subtitleColor = palette.accent
+        case .failed:
+            subtitle = l10n.updatesFailed
+            subtitleColor = palette.caution
+        }
+
+        let isChecking = updater.state == .checking
+        let hasUpdate = updater.availableVersion != nil
+
+        return HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(l10n.updatesTitle(version: updater.currentVersion))
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.system(size: 10.5, weight: .regular))
+                    .foregroundStyle(subtitleColor)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+
+            Button {
+                if hasUpdate {
+                    updater.openDownloadPortal()
+                } else {
+                    updater.checkNow(manual: true)
+                }
+            } label: {
+                Text(hasUpdate ? l10n.updatesDownloadAction : l10n.updatesCheckAction)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(
+                        hasUpdate
+                            ? palette.accent
+                            : (isChecking ? palette.textTertiary.opacity(0.65) : palette.textPrimary)
+                    )
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .contentShape(Capsule(style: .continuous))
+                    .tastoLiquidGlass(
+                        in: Capsule(style: .continuous),
+                        tint: hasUpdate ? palette.accentTint.opacity(0.20) : nil,
+                        interactive: !isChecking,
+                        reduceTransparency: reduceTransparency,
+                        fallbackColor: hasUpdate ? palette.accentSoftFill : palette.fallbackGlassFill
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(isChecking)
+
+            Toggle("", isOn: $updater.autoCheckEnabled)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .tint(palette.accentTint)
         }
     }
 

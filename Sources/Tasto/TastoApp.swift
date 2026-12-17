@@ -7,6 +7,8 @@ final class TastoCoordinator: ObservableObject {
     let logger: LogStore
     let hid: ClassicHIDTransport
     let hud = FloatingHUDController()
+    let launchAtLogin: LaunchAtLoginController
+    let updater: UpdateChecker
 
     lazy var hotkeys: GlobalHotkeyMonitor = {
         let monitor = GlobalHotkeyMonitor(logger: logger) { [weak self] cmd in
@@ -162,6 +164,8 @@ final class TastoCoordinator: ObservableObject {
         let logStore = LogStore()
         self.logger = logStore
         self.hid = ClassicHIDTransport(logger: logStore)
+        self.launchAtLogin = LaunchAtLoginController(logger: logStore)
+        self.updater = UpdateChecker(logger: logStore)
 
         if let savedPref = UserDefaults.standard.string(forKey: Self.preferredDeviceDefaultsKey) {
             self.selectedTargetAddress = PairedClassicDevice.normalizeAddress(savedPref)
@@ -216,8 +220,13 @@ final class TastoCoordinator: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.hid.refreshPairedDevices()
+                self?.launchAtLogin.refresh()
             }
             .store(in: &cancellables)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            self?.updater.checkIfDue()
+        }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self else { return }
@@ -393,7 +402,9 @@ struct TastoApp: App {
                 coordinator: coordinator,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
-                logger: coordinator.logger
+                logger: coordinator.logger,
+                launchAtLogin: coordinator.launchAtLogin,
+                updater: coordinator.updater
             )
             .onAppear {
                 appDelegate.coordinator = coordinator
@@ -409,7 +420,9 @@ struct TastoApp: App {
                 coordinator: coordinator,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
-                logger: coordinator.logger
+                logger: coordinator.logger,
+                launchAtLogin: coordinator.launchAtLogin,
+                updater: coordinator.updater
             )
             .onAppear {
                 appDelegate.coordinator = coordinator

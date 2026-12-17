@@ -45,5 +45,26 @@ open build/Tasto.app
 
 ## Release & Distribution
 
-- **Direct distribution only (no App Sandbox)**: Active `CGEventTap` volume interception and Classic Bluetooth HID SDP publication require an unsandboxed app, which is incompatible with Mac App Store sandboxing. Ship signed with **Developer ID Application** + **Hardened Runtime** + **Apple Notarization** in a `.dmg`.
-- Before cutting a release, build with `bash scripts/build-app.sh release` (not default `debug`) and bump `CFBundleShortVersionString` / `CFBundleVersion` in `Resources/Info.plist`.
+- **Direct distribution only (no App Sandbox)**: Active `CGEventTap` volume interception and Classic Bluetooth HID SDP publication require an unsandboxed app, which is incompatible with Mac App Store sandboxing. Ship pure **`arm64` (Apple silicon · macOS 26+)** signed with **Developer ID Application** + **Hardened Runtime** + **Apple Notarization** in a `.dmg`.
+- **Built-in update notifications (`Sources/Tasto/UpdateChecker.swift`)**:
+  - Uses an ephemeral `URLSession` (zero cookies/cache/telemetry) to fetch `https://tasto.dev/version.json`.
+  - **Security invariant**: Never navigate to an arbitrary URL parsed from `version.json`; always open the hardcoded `UpdateChecker.portalURL` (`https://creem.io/portal/login`) so a compromised manifest cannot redirect users to phishing downloads.
+- **Launch at Login (`Sources/Tasto/LaunchAtLoginController.swift`)**: Managed natively via `SMAppService.mainApp`; requires running the signed `.app` from `/Applications` for full system registration.
+- **One-command notarized release (`scripts/release-dmg.sh`)**:
+  - Local dry-run check (before Developer ID certificate): `bash scripts/release-dmg.sh --unsigned-local`
+  - Signed & notarized release: `TASTO_DEVELOPER_ID="Developer ID Application: ..." TASTO_NOTARY_PROFILE="tasto-notary" bash scripts/release-dmg.sh`
+  - Enforces `lipo -info` (`arm64`), `vtool` (`minos 26.0`), `otool -L` (Apple system libraries only), `codesign --verify --deep --strict`, `notarytool`, `stapler`, and `spctl --assess`.
+
+## Tasto Repo v1.0 Release Checklist (App-Only)
+
+- [x] Apple silicon (`arm64`) + `macOS 26.0+` target (`Package.swift`, `Resources/Info.plist`, `scripts/build-app.sh`)
+- [x] Native `version.json` update notifications (`UpdateChecker.swift`, hardcoded portal URL) + unit tests
+- [x] Native Launch at Login (`LaunchAtLoginController.swift`, `SMAppService.mainApp`)
+- [x] Release packaging & notarization script (`scripts/release-dmg.sh`) + `CFBundleShortVersionString = 1.0.0`
+- [x] Open-source compliance (`LICENSE` GPL-3.0 + public `README.md` + git history secret/path scan)
+- [ ] Run `Tasto` daily as primary utility for 1–2 days (sleep/wake reconnect, rotary knob, `Sync All`, HUD)
+- [ ] Test target devices on real hardware: **iPhone** (locked + on-screen keyboard stays visible), **iPad** (multi-device + `Sync All`), and **1 real Android phone** (Classic HID `0x0C`)
+- [ ] Once Apple Developer enrollment approves: install `Developer ID Application` cert (export & back up `.p12` + password offline so future updates keep the same TCC trust), store `notarytool` keychain profile, and run `bash scripts/release-dmg.sh` to produce notarized `Tasto-1.0.0-arm64.dmg`
+- [ ] Clean-room Gatekeeper check: open notarized `.dmg` in a fresh macOS user account (with `com.apple.quarantine`, without Xcode), verify zero Gatekeeper warning + Launch at Login + permissions flow
+- [ ] Quick 5-min Bluetooth pairing sanity test with 1–2 friends on macOS 26 (Tahoe) Apple silicon Mac
+- [ ] Capture 2–3 light/dark high-res screenshots (menu bar popover + HUD) for `README.md` & press kit, then switch `siyo-ch/tasto` repo visibility to **Public** on launch day

@@ -1,0 +1,59 @@
+import Foundation
+import ServiceManagement
+
+@MainActor
+final class LaunchAtLoginController: ObservableObject {
+    @Published private(set) var isEnabled: Bool = false
+    @Published private(set) var requiresApproval: Bool = false
+    @Published private(set) var statusError: String?
+
+    private let logger: LogStore
+
+    init(logger: LogStore) {
+        self.logger = logger
+        refresh()
+    }
+
+    func refresh() {
+        let status = SMAppService.mainApp.status
+        switch status {
+        case .enabled:
+            isEnabled = true
+            requiresApproval = false
+            statusError = nil
+        case .requiresApproval:
+            isEnabled = true
+            requiresApproval = true
+            statusError = nil
+        case .notRegistered, .notFound:
+            isEnabled = false
+            requiresApproval = false
+        @unknown default:
+            isEnabled = false
+            requiresApproval = false
+        }
+    }
+
+    func setEnabled(_ desired: Bool) {
+        statusError = nil
+        do {
+            if desired {
+                try SMAppService.mainApp.register()
+                logger.log(.system, "Launch at Login enabled.")
+            } else {
+                try SMAppService.mainApp.unregister()
+                logger.log(.system, "Launch at Login disabled.")
+            }
+            refresh()
+        } catch {
+            refresh()
+            statusError = error.localizedDescription
+            logger.log(.system, "Launch at Login update failed: \(error.localizedDescription)")
+        }
+    }
+
+    func openLoginItemsSettings() {
+        logger.log(.system, "Opening macOS Login Items settings…")
+        SMAppService.openSystemSettingsLoginItems()
+    }
+}

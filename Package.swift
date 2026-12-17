@@ -17,7 +17,8 @@ let package = Package(
                 .linkedFramework("IOBluetooth"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
-                .linkedFramework("AppKit")
+                .linkedFramework("AppKit"),
+                .linkedFramework("ServiceManagement")
             ]
         ),
         .testTarget(name: "TastoTests", dependencies: ["Tasto"])
