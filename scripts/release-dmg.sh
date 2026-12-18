@@ -213,6 +213,15 @@ on run argv
       delay 0.5
       set position of item appName to {170, 234}
       set position of item "Applications" to {470, 234}
+      try
+        set position of item ".background" to {160, 560}
+      end try
+      try
+        set position of item ".fseventsd" to {320, 560}
+      end try
+      try
+        set position of item ".VolumeIcon.icns" to {480, 560}
+      end try
       close
       open
       update without registering applications
@@ -230,6 +239,8 @@ on run argv
       try
         set position of item ".VolumeIcon.icns" to {480, 560}
       end try
+      update without registering applications
+      delay 1
     end tell
   end tell
 end run
@@ -244,10 +255,45 @@ on run argv
   tell application "Finder" to close disk (item 1 of argv)
 end run
 APPLESCRIPT
+sleep 0.5
 if [[ ! -s "$MOUNT_DIR/.DS_Store" ]]; then
   echo "Error: Finder did not save the installer layout." >&2
   exit 1
 fi
+
+# Verify (and enforce) icon coordinates in .DS_Store so hidden metadata never overlaps the canvas.
+python3 - "$MOUNT_DIR/.DS_Store" "$APP_NAME.app" <<'PY'
+import struct, sys
+
+path, app_name = sys.argv[1], sys.argv[2]
+data = bytearray(open(path, "rb").read())
+targets = {
+    app_name: (170, 234),
+    "Applications": (470, 234),
+    ".background": (160, 560),
+    ".fseventsd": (320, 560),
+    ".VolumeIcon.icns": (480, 560),
+}
+changed = False
+for name, (tx, ty) in targets.items():
+    needle = name.encode("utf-16-be") + b"Ilocblob"
+    idx = data.find(needle)
+    if idx == -1:
+        if name in (app_name, "Applications"):
+            sys.exit(f"Error: missing .DS_Store Iloc record for {name}")
+        continue
+    pos = idx + len(needle) + 4
+    cx, cy = struct.unpack(">II", data[pos:pos + 8])
+    if (cx, cy) != (tx, ty):
+        data[pos:pos + 8] = struct.pack(">II", tx, ty)
+        changed = True
+        print(f"Adjusted .DS_Store Iloc for {name}: ({cx}, {cy}) -> ({tx}, {ty})")
+    else:
+        print(f"Verified .DS_Store Iloc for {name}: ({cx}, {cy})")
+if changed:
+    with open(path, "wb") as f:
+        f.write(data)
+PY
 
 # Ensure custom volume icon survived Finder's metadata flush.
 if [[ -f "$ICON" ]]; then
