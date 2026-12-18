@@ -19,7 +19,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Tasto"
 BUILD_DIR="$ROOT_DIR/build"
 RELEASE_DIR="$BUILD_DIR/release-dmg"
-STAGE_DIR="$RELEASE_DIR/stage"
 APP_BUNDLE="$RELEASE_DIR/${APP_NAME}.app"
 UNSIGNED_LOCAL=false
 
@@ -40,6 +39,7 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$ROOT
 MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$ROOT_DIR/Resources/Info.plist")"
 DMG_NAME="${APP_NAME}-${VERSION}-arm64.dmg"
 DMG_PATH="$RELEASE_DIR/$DMG_NAME"
+VOL_NAME="${APP_NAME} ${VERSION}"
 
 echo "==> [1/6] Building ${APP_NAME} v${VERSION} (Release, arm64, minOS ${MIN_OS})..."
 cd "$ROOT_DIR"
@@ -52,7 +52,9 @@ if [[ ! -f "$BIN_PATH" ]]; then
 fi
 
 echo "==> [2/6] Assembling ${APP_BUNDLE}..."
-rm -rf "$RELEASE_DIR"
+if [[ -d "$APP_BUNDLE" ]]; then
+  find "$APP_BUNDLE" -delete
+fi
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/en.lproj"
 mkdir -p "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj"
@@ -113,19 +115,158 @@ else
 fi
 
 echo "==> [5/6] Packaging ${DMG_PATH}..."
-mkdir -p "$STAGE_DIR"
-cp -R "$APP_BUNDLE" "$STAGE_DIR/${APP_NAME}.app"
-ln -s /Applications "$STAGE_DIR/Applications"
+WORK_DIR="$(mktemp -d "$RELEASE_DIR/installer.XXXXXX")"
+BG_1X="$WORK_DIR/bg-1x.png"
+BG_2X="$WORK_DIR/bg-2x.png"
+BG_TIFF="$WORK_DIR/background.tiff"
+RW_DMG="$WORK_DIR/installer.dmg"
+DEVICE=""
 
-hdiutil create \
-  -volname "$APP_NAME" \
-  -srcfolder "$STAGE_DIR" \
-  -ov \
-  -format UDZO \
-  -imagekey zlib-level=9 \
-  "$DMG_PATH"
+detach_image() {
+  local attempt
+  for attempt in 1 2 3 4 5; do
+    if hdiutil detach "$1"; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
 
-rm -rf "$STAGE_DIR"
+cleanup_installer() {
+  if [[ -n "$DEVICE" ]] && ! detach_image "$DEVICE"; then
+    echo "Could not detach $DEVICE. Preserving $WORK_DIR for recovery." >&2
+    return 1
+  fi
+  rm -f "$BG_1X" "$BG_2X" "$BG_TIFF" "$RW_DMG" "$WORK_DIR/$DMG_NAME"
+  if [[ -d "$WORK_DIR/stage" ]]; then
+    find "$WORK_DIR/stage" -delete
+  fi
+  rmdir "$WORK_DIR"
+}
+trap cleanup_installer EXIT
+
+swift "$ROOT_DIR/scripts/generate-dmg-bg.swift" "$BG_1X" "$BG_2X"
+/usr/bin/tiffutil -cathidpicheck "$BG_1X" "$BG_2X" -out "$BG_TIFF"
+
+# Only detach disk images, never physical drives with similar names.
+while IFS= read -r previous; do
+  detach_image "$previous"
+done < <(hdiutil info | awk -F '\t' -v volume="/Volumes/$VOL_NAME" '$NF == volume { print $NF }')
+
+ditto "$APP_BUNDLE" "$WORK_DIR/stage/$APP_NAME.app"
+ln -s /Applications "$WORK_DIR/stage/Applications"
+ICON="$APP_BUNDLE/Contents/Resources/Tasto.icns"
+if [[ -f "$ICON" ]]; then
+  cp "$ICON" "$WORK_DIR/stage/.VolumeIcon.icns"
+fi
+hdiutil create -srcfolder "$WORK_DIR/stage" -format UDRW -fs HFS+ -size 32m \
+  -volname "$VOL_NAME" "$RW_DMG"
+ATTACH_INFO="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG")"
+DEVICE="$(awk '/^\/dev\/disk/ { print $1; exit }' <<< "$ATTACH_INFO")"
+MOUNT_DIR="$(awk -F '\t' '$NF ~ /^\/Volumes\// { print $NF; exit }' <<< "$ATTACH_INFO")"
+if [[ -z "$DEVICE" || "$MOUNT_DIR" != "/Volumes/$VOL_NAME" ]]; then
+  echo "Error: unexpected installer mount: $ATTACH_INFO" >&2
+  exit 1
+fi
+
+mkdir "$MOUNT_DIR/.background"
+cp "$BG_TIFF" "$MOUNT_DIR/.background/background.tiff"
+SET_FILE="$(xcrun -f SetFile 2>/dev/null || true)"
+hide_item() {
+  chflags hidden "$1"
+  if [[ -n "$SET_FILE" ]]; then
+    "$SET_FILE" -a V "$1"
+  fi
+}
+hide_item "$MOUNT_DIR/.background"
+if [[ -f "$MOUNT_DIR/.VolumeIcon.icns" ]]; then
+  if [[ -n "$SET_FILE" ]]; then
+    "$SET_FILE" -a C "$MOUNT_DIR"
+  fi
+  hide_item "$MOUNT_DIR/.VolumeIcon.icns"
+fi
+
+osascript - "$VOL_NAME" "$APP_NAME.app" <<'APPLESCRIPT'
+on run argv
+  set volumeName to item 1 of argv
+  set appName to item 2 of argv
+  tell application "Finder"
+    tell disk volumeName
+      open
+      tell container window
+        set current view to icon view
+        set toolbar visible to false
+        set statusbar visible to false
+        try
+          set pathbar visible to false
+        end try
+        -- 32 pt title bar above the 640 x 440 pt background.
+        set bounds to {216, 120, 856, 592}
+      end tell
+      set options to icon view options of container window
+      set arrangement of options to not arranged
+      set icon size of options to 128
+      set text size of options to 13
+      set label position of options to bottom
+      set background picture of options to file ".background:background.tiff"
+      delay 0.5
+      set position of item appName to {170, 234}
+      set position of item "Applications" to {470, 234}
+      close
+      open
+      update without registering applications
+      delay 1
+      -- Finder can reflow icons on reopen when hidden files are shown.
+      set position of item appName to {170, 234}
+      set position of item "Applications" to {470, 234}
+      -- Keep hidden installer metadata below the fold for users who leave Show Hidden Files enabled.
+      try
+        set position of item ".background" to {160, 560}
+      end try
+      try
+        set position of item ".fseventsd" to {320, 560}
+      end try
+      try
+        set position of item ".VolumeIcon.icns" to {480, 560}
+      end try
+    end tell
+  end tell
+end run
+APPLESCRIPT
+
+for attempt in {1..20}; do
+  [[ -s "$MOUNT_DIR/.DS_Store" ]] && break
+  sleep 0.25
+done
+osascript - "$VOL_NAME" <<'APPLESCRIPT'
+on run argv
+  tell application "Finder" to close disk (item 1 of argv)
+end run
+APPLESCRIPT
+if [[ ! -s "$MOUNT_DIR/.DS_Store" ]]; then
+  echo "Error: Finder did not save the installer layout." >&2
+  exit 1
+fi
+
+# Ensure custom volume icon survived Finder's metadata flush.
+if [[ -f "$ICON" ]]; then
+  if [[ ! -f "$MOUNT_DIR/.VolumeIcon.icns" ]]; then
+    cp "$ICON" "$MOUNT_DIR/.VolumeIcon.icns"
+  fi
+  if [[ -n "$SET_FILE" ]]; then
+    "$SET_FILE" -a C "$MOUNT_DIR"
+  fi
+  hide_item "$MOUNT_DIR/.VolumeIcon.icns"
+  cmp "$ICON" "$MOUNT_DIR/.VolumeIcon.icns"
+fi
+sync
+detach_image "$DEVICE"
+DEVICE=""
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$WORK_DIR/$DMG_NAME"
+mv -f "$WORK_DIR/$DMG_NAME" "$DMG_PATH"
+cleanup_installer
+trap - EXIT
 
 if [[ "$UNSIGNED_LOCAL" == "true" ]]; then
   echo "==> [6/6] Skipping Apple notarization (--unsigned-local)."
