@@ -32,6 +32,7 @@ final class TastoCoordinator: ObservableObject {
     @Published var selectedTargetAddress: String? {
         didSet {
             UserDefaults.standard.set(selectedTargetAddress, forKey: Self.preferredDeviceDefaultsKey)
+            syncPreferredHydrationAddresses()
         }
     }
     @Published var broadcastToAllConnected: Bool {
@@ -42,6 +43,7 @@ final class TastoCoordinator: ObservableObject {
     @Published private(set) var pinnedDeviceAddresses: [String] {
         didSet {
             UserDefaults.standard.set(pinnedDeviceAddresses, forKey: Self.pinnedDevicesDefaultsKey)
+            syncPreferredHydrationAddresses()
         }
     }
     @Published var showHUD: Bool {
@@ -188,6 +190,7 @@ final class TastoCoordinator: ObservableObject {
             self.hasCompletedOnboarding = UserDefaults.standard.bool(forKey: Self.onboardingCompletedDefaultsKey)
         }
 
+        syncPreferredHydrationAddresses()
         logStore.log(.system, "Tasto initialized (Multi-Device Classic BT HID ready).")
 
         hid.$connectedDevices
@@ -248,6 +251,14 @@ final class TastoCoordinator: ObservableObject {
     }
 
     // MARK: - Device Actions
+
+    private func syncPreferredHydrationAddresses() {
+        var addresses = pinnedDeviceAddresses
+        if let selectedTargetAddress {
+            addresses.append(selectedTargetAddress)
+        }
+        hid.updatePreferredHydrationAddresses(addresses)
+    }
 
     func pinDevice(address: String) {
         let key = PairedClassicDevice.normalizeAddress(address)
@@ -321,6 +332,7 @@ final class TastoCoordinator: ObservableObject {
 
     func openBluetoothSettings() {
         logger.log(.system, "Opening macOS Bluetooth Settings…")
+        hid.beginPairingWatch()
         let candidates = [
             "x-apple.systempreferences:com.apple.BluetoothSettings",
             "x-apple.systempreferences:com.apple.preferences.Bluetooth"

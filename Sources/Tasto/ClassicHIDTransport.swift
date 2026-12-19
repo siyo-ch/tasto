@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 @preconcurrency import IOBluetooth
 
 @MainActor
@@ -8,7 +9,13 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     @Published private(set) var publishedPSM: UInt16 = 0
     @Published private(set) var hostName: String = "—"
     @Published private(set) var hostAddress: String = "—"
-    @Published private(set) var bluetoothPoweredOn: Bool = false
+    @Published private(set) var bluetoothPoweredOn: Bool = false {
+        didSet {
+            if oldValue && !bluetoothPoweredOn {
+                invalidateInFlightDiscovery()
+            }
+        }
+    }
     @Published private(set) var hasCheckedBluetooth: Bool = false
     @Published private(set) var currentClassOfDevice: UInt32 = 0
     @Published private(set) var pairedDevices: [PairedClassicDevice] = []
@@ -139,10 +146,23 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     }
 
     private let logger: LogStore
+    private var lifecycle = HIDServiceLifecycleState()
     private var sdpRecord: IOBluetoothSDPServiceRecord?
     private var incomingControlNotification: IOBluetoothUserNotification?
     private var incomingInterruptNotification: IOBluetoothUserNotification?
+    private var deviceConnectNotification: IOBluetoothUserNotification?
     private var codRefreshTimer: Timer?
+    private var pairingWatchTimer: Timer?
+    private var pairingWatchDeadline: Date?
+    private var restartTask: Task<Void, Never>?
+    private var pendingForcedRefresh = false
+    private var pendingRefreshShouldLog = false
+    private var refreshGeneration: UInt64 = 0
+    private(set) var preferredHydrationAddresses: Set<String> = []
+    private var pendingDeviceConnectRefresh: DispatchWorkItem?
+    private var lifecycleObservers: [NSObjectProtocol] = []
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var hydratedClassicDevices: [String: IOBluetoothDevice] = [:]
     private var originalClassOfDevice: UInt32 = 0
 
     private static let control = BluetoothL2CAPPSM(kBluetoothL2CAPPSMHIDControl)
@@ -154,42 +174,238 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     init(logger: LogStore) {
         self.logger = logger
         super.init()
+        installSystemLifecycleObservers()
+    }
+
+    isolated deinit {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        for observer in workspaceObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+    }
+
+    // MARK: - Bluetooth Power & Sleep/Wake Lifecycle Observers
+
+    private func installSystemLifecycleObservers() {
+        let nc = NotificationCenter.default
+        let powerOffName = NSNotification.Name.IOBluetoothHostControllerPoweredOff
+        let powerOnName = NSNotification.Name.IOBluetoothHostControllerPoweredOn
+
+        lifecycleObservers.append(
+            nc.addObserver(forName: powerOffName, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleBluetoothPowerChanged(isOn: false, source: "HCI notification")
+                }
+            }
+        )
+        lifecycleObservers.append(
+            nc.addObserver(forName: powerOnName, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleBluetoothPowerChanged(isOn: true, source: "HCI notification")
+                }
+            }
+        )
+
+        let ws = NSWorkspace.shared.notificationCenter
+        workspaceObservers.append(
+            ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemWillSleep()
+                }
+            }
+        )
+        workspaceObservers.append(
+            ws.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.handleSystemDidWake()
+                }
+            }
+        )
+    }
+
+    private func handleBluetoothPowerChanged(isOn: Bool, source: String) {
+        bluetoothPoweredOn = isOn
+        let action = lifecycle.bluetoothPowerDidChange(isOn: isOn)
+        if !isOn {
+            logger.log(.hid, "Bluetooth controller powered OFF (\(source)); clearing sessions and waiting for power-on.")
+        } else {
+            logger.log(.hid, "Bluetooth controller powered ON (\(source)).")
+        }
+        applyLifecycleAction(action)
+    }
+
+    private func handleSystemWillSleep() {
+        invalidateInFlightDiscovery()
+        // Sleep can interrupt a pending retry even when there is no published record to tear down.
+        restartTask?.cancel()
+        restartTask = nil
+        let action = lifecycle.systemWillSleep()
+        if case .teardown = action {
+            logger.log(.hid, "System entering sleep — pausing HID SDP service cleanly.")
+        }
+        applyLifecycleAction(action)
+    }
+
+    private func handleSystemDidWake() {
+        refreshHostInfo(checkRecovery: false)
+        logger.log(.hid, "System woke from sleep (Bluetooth \(bluetoothPoweredOn ? "ON" : "OFF")).")
+        let action = lifecycle.systemDidWake(bluetoothPoweredOn: bluetoothPoweredOn)
+        applyLifecycleAction(action)
+    }
+
+    private func applyLifecycleAction(_ action: HIDServiceLifecycleAction) {
+        switch action {
+        case .none:
+            break
+        case .publishNow:
+            restartTask?.cancel()
+            restartTask = nil
+            publishServiceNow(reason: nil)
+        case .schedulePublish(let delay, let reason):
+            scheduleServicePublish(after: delay, reason: reason)
+        case .teardown(let removeSDPRecord, let restoreCoD):
+            restartTask?.cancel()
+            restartTask = nil
+            teardownPublishedService(removeSDPRecord: removeSDPRecord, restoreCoD: restoreCoD)
+        case .refreshPairedDevices:
+            refreshPairedDevices(force: true)
+        }
+    }
+
+    private func scheduleServicePublish(after delay: TimeInterval, reason: String) {
+        restartTask?.cancel()
+        logger.log(.hid, String(format: "Scheduling HID SDP republish in %.1fs (%@).", delay, reason))
+        restartTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.restartTask = nil
+            self.lifecycle.beginScheduledPublish()
+            self.refreshHostInfo(checkRecovery: false)
+            guard self.bluetoothPoweredOn else {
+                let action = self.lifecycle.bluetoothPowerDidChange(isOn: false)
+                self.applyLifecycleAction(action)
+                return
+            }
+            guard self.lifecycle.desiredActive, !self.lifecycle.isSystemSleeping else { return }
+            self.publishServiceNow(reason: reason)
+        }
     }
 
     // MARK: - Host & Paired Discovery
 
-    func refreshHostInfo() {
+    func refreshHostInfo(checkRecovery: Bool = true) {
         hasCheckedBluetooth = true
         guard let hc = IOBluetoothHostController.default() else {
             bluetoothPoweredOn = false
             hostName = "(No HCI Controller)"
             hostAddress = "—"
             logger.log(.hid, "IOBluetoothHostController.default() returned nil")
+            if checkRecovery {
+                applyLifecycleAction(lifecycle.bluetoothPowerDidChange(isOn: false))
+            }
             return
         }
         hostName = hc.nameAsString() ?? "Unknown Mac"
         hostAddress = hc.addressAsString() ?? "—"
-        bluetoothPoweredOn = (hc.powerState == kBluetoothHCIPowerStateON)
+        let poweredOn = (hc.powerState == kBluetoothHCIPowerStateON)
+        bluetoothPoweredOn = poweredOn
         currentClassOfDevice = hc.classOfDevice()
         if originalClassOfDevice == 0 && currentClassOfDevice != 0 {
             originalClassOfDevice = currentClassOfDevice
         }
+        if checkRecovery {
+            let action = lifecycle.bluetoothPowerDidChange(isOn: poweredOn)
+            applyLifecycleAction(action)
+        }
+    }
+
+    /// Polls paired devices briefly after opening macOS Bluetooth Settings so newly-paired phones/tablets
+    /// are discovered and hydrated in Classic Bluetooth even while Tasto stays in the background.
+    func beginPairingWatch(duration: TimeInterval = 60.0) {
+        pairingWatchDeadline = Date().addingTimeInterval(duration)
+        if pairingWatchTimer == nil {
+            logger.log(.hid, "Started pairing watch (\(Int(duration))s) for newly-paired devices.")
+            pairingWatchTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let deadline = self.pairingWatchDeadline, Date() > deadline {
+                        self.stopPairingWatch()
+                        return
+                    }
+                    guard self.bluetoothPoweredOn else { return }
+                    self.refreshPairedDevices(force: true)
+                }
+            }
+        }
+        refreshPairedDevices(force: true)
+    }
+
+    func stopPairingWatch() {
+        pairingWatchTimer?.invalidate()
+        pairingWatchTimer = nil
+        pairingWatchDeadline = nil
+    }
+
+    func updatePreferredHydrationAddresses(_ addresses: [String]) {
+        preferredHydrationAddresses = Set(addresses.map(PairedClassicDevice.normalizeAddress))
+    }
+
+    private func invalidateInFlightDiscovery() {
+        refreshGeneration &+= 1
     }
 
     func refreshPairedDevices(logResult: Bool = false, force: Bool = false) {
         refreshHostInfo()
-        guard !isRefreshingDevices else { return }
+        if isRefreshingDevices {
+            if force {
+                pendingForcedRefresh = true
+                if logResult { pendingRefreshShouldLog = true }
+            }
+            return
+        }
         if !force, let last = lastRefreshDate, Date().timeIntervalSince(last) < 2.0 {
             return
         }
         isRefreshingDevices = true
+        let generation = refreshGeneration
         Task {
-            defer { isRefreshingDevices = false }
+            defer {
+                isRefreshingDevices = false
+                if pendingForcedRefresh {
+                    let shouldLog = pendingRefreshShouldLog
+                    pendingForcedRefresh = false
+                    pendingRefreshShouldLog = false
+                    refreshPairedDevices(logResult: shouldLog, force: true)
+                }
+            }
             do {
                 let devices = try await Task.detached { try TastoEntry.pairedDevices() }.value
                 pairedDevices = devices
                 lastRefreshDate = Date()
                 syncPublishedSnapshots()
+
+                guard generation == refreshGeneration else {
+                    if !lifecycle.isSystemSleeping && bluetoothPoweredOn {
+                        pendingForcedRefresh = true
+                        if logResult { pendingRefreshShouldLog = true }
+                    }
+                    return
+                }
+                // A pending publish tears down the peer cache and forces its own discovery.
+                if !lifecycle.isSystemSleeping, !lifecycle.isPublishScheduled {
+                    let activeKeys = Set(devices.map(\.id))
+                    hydratedClassicDevices = hydratedClassicDevices.filter { activeKeys.contains($0.key) }
+                    let toHydrate = lifecycle.recordDiscoveredPairedDevices(
+                        devices,
+                        preferredAddresses: preferredHydrationAddresses,
+                        canHydrate: bluetoothPoweredOn
+                    )
+                    if !toHydrate.isEmpty {
+                        hydrateClassicPeers(toHydrate)
+                    }
+                }
                 if logResult {
                     logger.log(.hid, "Refreshed paired Bluetooth devices (\(devices.count) found).")
                 }
@@ -199,22 +415,56 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         }
     }
 
+    /// Hydrates newly-paired Classic peers via `IOBluetoothDevice(addressString:)` (Classic-only lookup)
+    /// without invoking in-process `IOBluetoothDevice.pairedDevices()`, so macOS 27 `CBClassicManager`
+    /// recognizes incoming HID L2CAP channels from freshly paired phones/tablets.
+    private func hydrateClassicPeers(_ devices: [PairedClassicDevice]) {
+        guard bluetoothPoweredOn else { return }
+        var hydratedNames: [String] = []
+        for device in devices {
+            if let btDevice = IOBluetoothDevice(addressString: device.address) {
+                hydratedClassicDevices[device.id] = btDevice
+                hydratedNames.append(device.name)
+            }
+        }
+        if !hydratedNames.isEmpty {
+            logger.log(.hid, "Hydrated Classic peer cache for: \(hydratedNames.joined(separator: ", ")).")
+        }
+    }
+
     // MARK: - SDP Service Lifecycle
 
     func startService() {
-        stopService()
-        refreshHostInfo()
+        refreshHostInfo(checkRecovery: false)
+        let action = lifecycle.requestStart(bluetoothPoweredOn: bluetoothPoweredOn)
+        guard bluetoothPoweredOn else {
+            teardownPublishedService(removeSDPRecord: false, restoreCoD: false)
+            logger.log(.hid, "Bluetooth controller is powered OFF — HID service will auto-publish when Bluetooth turns ON.")
+            return
+        }
+        applyLifecycleAction(action)
+    }
+
+    private func publishServiceNow(reason: String?) {
+        teardownPublishedService(removeSDPRecord: true, restoreCoD: false)
+        refreshHostInfo(checkRecovery: false)
 
         guard bluetoothPoweredOn else {
-            logger.log(.hid, "Cannot start HID service: Bluetooth controller is powered OFF.")
+            logger.log(.hid, "Cannot publish HID service: Bluetooth controller is powered OFF.")
             return
+        }
+
+        if let reason {
+            logger.log(.hid, "Republishing HID SDP service (\(reason))…")
         }
 
         // 1. Apply Class of Device (periodic refresh required because macOS caps duration at 30–120s)
         applyClassOfDevice(profileMode.classOfDevice)
         codRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.isServicePublished else { return }
+                guard let self else { return }
+                self.refreshHostInfo(checkRecovery: true)
+                guard self.isServicePublished, self.bluetoothPoweredOn else { return }
                 self.applyClassOfDevice(self.profileMode.classOfDevice)
             }
         }
@@ -223,7 +473,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         let sdpDict = buildHIDServiceDictionary(profile: profileMode)
         guard let record = IOBluetoothSDPServiceRecord.publishedServiceRecord(with: sdpDict) else {
             logger.log(.hid, "ERROR: IOBluetoothSDPServiceRecord.publishedServiceRecord(with:) returned nil!")
-            stopService()
+            teardownPublishedService(removeSDPRecord: false, restoreCoD: false)
+            applyLifecycleAction(lifecycle.didPublish(succeeded: false))
             return
         }
 
@@ -252,9 +503,15 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         )
         guard incomingControlNotification != nil, incomingInterruptNotification != nil else {
             logger.log(.hid, "Could not register both HID listeners.")
-            stopService()
+            teardownPublishedService(removeSDPRecord: true, restoreCoD: false)
+            applyLifecycleAction(lifecycle.didPublish(succeeded: false))
             return
         }
+
+        deviceConnectNotification = IOBluetoothDevice.register(
+            forConnectNotifications: self,
+            selector: #selector(handleBluetoothDeviceConnected(_:device:))
+        )
 
         let descHex = profileMode.reportDescriptor.map { String(format: "%02X", $0) }.joined(separator: " ")
         logger.log(
@@ -265,17 +522,38 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             )
         )
         logger.log(.hid, "HID Report Descriptor (\(profileMode.reportDescriptor.count)B): \(descHex)")
+        applyLifecycleAction(lifecycle.didPublish(succeeded: true))
     }
 
     func stopService() {
+        stopPairingWatch()
+        restartTask?.cancel()
+        restartTask = nil
+
+        let action = lifecycle.requestStop()
+        if case .teardown(let removeSDPRecord, let restoreCoD) = action {
+            teardownPublishedService(removeSDPRecord: removeSDPRecord, restoreCoD: restoreCoD)
+        } else {
+            teardownPublishedService(removeSDPRecord: sdpRecord != nil, restoreCoD: originalClassOfDevice != 0)
+        }
+    }
+
+    private func teardownPublishedService(removeSDPRecord: Bool, restoreCoD: Bool) {
+        invalidateInFlightDiscovery()
+        pendingDeviceConnectRefresh?.cancel()
+        pendingDeviceConnectRefresh = nil
         disconnectAll()
         if let record = sdpRecord {
-            let ret = record.remove()
-            logger.log(.hid, "Removed HID SDP record (handle=0x\(String(format: "%08X", serviceHandle))) -> IOReturn=\(ret)")
+            if removeSDPRecord {
+                let ret = record.remove()
+                logger.log(.hid, "Removed HID SDP record (handle=0x\(String(format: "%08X", serviceHandle))) -> IOReturn=\(ret)")
+            }
             sdpRecord = nil
         }
         cleanupNotificationsAndTimers()
-        if originalClassOfDevice != 0, let hc = IOBluetoothHostController.default() {
+        hydratedClassicDevices.removeAll()
+        if restoreCoD, originalClassOfDevice != 0, let hc = IOBluetoothHostController.default(),
+           hc.powerState == kBluetoothHCIPowerStateON {
             _ = hc.setClassOfDevice(originalClassOfDevice, forTimeInterval: 30)
         }
         isServicePublished = false
@@ -290,6 +568,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         incomingControlNotification = nil
         incomingInterruptNotification?.unregister()
         incomingInterruptNotification = nil
+        deviceConnectNotification?.unregister()
+        deviceConnectNotification = nil
     }
 
     private func applyClassOfDevice(_ cod: UInt32) {
@@ -299,9 +579,39 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         logger.log(.hid, String(format: "setClassOfDevice(0x%06X, 90s) -> IOReturn=%d", cod, ret))
     }
 
+    @objc nonisolated func handleBluetoothDeviceConnected(_ notification: IOBluetoothUserNotification?, device: IOBluetoothDevice?) {
+        guard notification != nil else { return }
+        let rawAddress = device?.addressString
+        let normalizedKey = rawAddress.map(PairedClassicDevice.normalizeAddress)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.bluetoothPoweredOn else { return }
+            guard notification === self.deviceConnectNotification else { return }
+            if let key = normalizedKey, self.pairedDevices.contains(where: { $0.id == key }) {
+                return
+            }
+            // A device not yet in our paired list connected ACL (e.g., freshly paired in System Settings).
+            // Refresh immediately and once more shortly after pairing completes so its Classic peer is hydrated.
+            self.refreshPairedDevices(force: true)
+            self.pendingDeviceConnectRefresh?.cancel()
+            let followUp = DispatchWorkItem { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, notification === self.deviceConnectNotification else { return }
+                    self.refreshPairedDevices(force: true)
+                }
+            }
+            self.pendingDeviceConnectRefresh = followUp
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: followUp)
+        }
+    }
+
     // MARK: - Multi-Device Classic HID Session Management
 
     func connectToPairedDevice(address: String) {
+        refreshHostInfo()
+        guard bluetoothPoweredOn else {
+            logger.log(.hid, "Cannot connect to \(address): Bluetooth controller is powered OFF.")
+            return
+        }
         let key = PairedClassicDevice.normalizeAddress(address)
         if let existing = sessions[key], existing.isConnectingOutgoing || existing.isReadyToSend {
             return
@@ -591,13 +901,30 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         guard let channel, let notification else { return }
         logger.logAsync(.hid, "Incoming L2CAP notification PSM \(channel.psm)")
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.isServicePublished, channel.isIncoming(),
-                  let device = channel.device, device.isPaired(),
-                  let rawAddress = device.addressString else { return }
+            guard let self else { return }
+            guard self.isServicePublished else {
+                self.logger.log(.hid, "Ignored incoming PSM \(channel.psm): HID service is not published.")
+                return
+            }
+            guard channel.isIncoming() else { return }
             let control = channel.psm == Self.control
             guard notification === (control ? self.incomingControlNotification : self.incomingInterruptNotification) else { return }
+            guard let device = channel.device, let rawAddress = device.addressString, !rawAddress.isEmpty else {
+                self.logger.log(.hid, "Incoming PSM \(channel.psm) missing device/address; refreshing paired peers.")
+                self.refreshPairedDevices(force: true)
+                return
+            }
 
             let key = PairedClassicDevice.normalizeAddress(rawAddress)
+            let known = self.pairedDevices.first(where: { $0.id == key })
+            guard device.isPaired() || known != nil else {
+                self.logger.log(.hid, "Ignored incoming PSM \(channel.psm) from unpaired peer (\(key)); refreshing paired peers.")
+                self.refreshPairedDevices(force: true)
+                return
+            }
+
+            self.hydratedClassicDevices[key] = device
+
             let session: HIDSession
             if let existing = self.sessions[key] {
                 guard existing.targetDeviceForOutgoing == nil,
@@ -606,12 +933,11 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
                 existing.failureReason = nil
                 session = existing
             } else {
-                let known = self.pairedDevices.first(where: { $0.id == key })
                 let displayName = known?.name ?? device.name ?? rawAddress
                 session = HIDSession(key: key, rawAddress: rawAddress, name: displayName)
                 self.sessions[key] = session
                 if known == nil {
-                    self.refreshPairedDevices()
+                    self.refreshPairedDevices(force: true)
                 }
             }
 

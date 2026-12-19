@@ -37,7 +37,16 @@ final class LogStore: ObservableObject {
         if entries.count > maxEntries {
             entries.removeFirst(entries.count - maxEntries)
         }
-        osLog.info("\(entry.formattedLine, privacy: .public)")
+        let isHighFrequencyPacket = category == .hid && (
+            message.contains("] TX PSM ")
+                || message.contains("] RX PSM ")
+                || message.contains("] Write OK PSM ")
+        )
+        if isHighFrequencyPacket {
+            osLog.info("\(entry.formattedLine, privacy: .public)")
+        } else {
+            osLog.notice("\(entry.formattedLine, privacy: .public)")
+        }
     }
 
     nonisolated func logAsync(_ category: LogCategory, _ message: String) {
