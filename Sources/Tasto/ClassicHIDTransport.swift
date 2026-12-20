@@ -150,7 +150,6 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     private var sdpRecord: IOBluetoothSDPServiceRecord?
     private var incomingControlNotification: IOBluetoothUserNotification?
     private var incomingInterruptNotification: IOBluetoothUserNotification?
-    private var deviceConnectNotification: IOBluetoothUserNotification?
     private var codRefreshTimer: Timer?
     private var pairingWatchTimer: Timer?
     private var pairingWatchDeadline: Date?
@@ -159,7 +158,6 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     private var pendingRefreshShouldLog = false
     private var refreshGeneration: UInt64 = 0
     private(set) var preferredHydrationAddresses: Set<String> = []
-    private var pendingDeviceConnectRefresh: DispatchWorkItem?
     private var lifecycleObservers: [NSObjectProtocol] = []
     private var workspaceObservers: [NSObjectProtocol] = []
     private var hydratedClassicDevices: [String: IOBluetoothDevice] = [:]
@@ -383,6 +381,9 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             do {
                 let devices = try await Task.detached { try TastoEntry.pairedDevices() }.value
                 pairedDevices = devices
+                for peer in devices where !peer.name.isEmpty {
+                    sessions[peer.id]?.name = peer.name
+                }
                 lastRefreshDate = Date()
                 syncPublishedSnapshots()
 
@@ -508,11 +509,6 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             return
         }
 
-        deviceConnectNotification = IOBluetoothDevice.register(
-            forConnectNotifications: self,
-            selector: #selector(handleBluetoothDeviceConnected(_:device:))
-        )
-
         let descHex = profileMode.reportDescriptor.map { String(format: "%02X", $0) }.joined(separator: " ")
         logger.log(
             .hid,
@@ -540,8 +536,6 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
     private func teardownPublishedService(removeSDPRecord: Bool, restoreCoD: Bool) {
         invalidateInFlightDiscovery()
-        pendingDeviceConnectRefresh?.cancel()
-        pendingDeviceConnectRefresh = nil
         disconnectAll()
         if let record = sdpRecord {
             if removeSDPRecord {
@@ -568,8 +562,6 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         incomingControlNotification = nil
         incomingInterruptNotification?.unregister()
         incomingInterruptNotification = nil
-        deviceConnectNotification?.unregister()
-        deviceConnectNotification = nil
     }
 
     private func applyClassOfDevice(_ cod: UInt32) {
@@ -577,31 +569,6 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         let ret = hc.setClassOfDevice(cod, forTimeInterval: 90)
         currentClassOfDevice = cod
         logger.log(.hid, String(format: "setClassOfDevice(0x%06X, 90s) -> IOReturn=%d", cod, ret))
-    }
-
-    @objc nonisolated func handleBluetoothDeviceConnected(_ notification: IOBluetoothUserNotification?, device: IOBluetoothDevice?) {
-        guard notification != nil else { return }
-        let rawAddress = device?.addressString
-        let normalizedKey = rawAddress.map(PairedClassicDevice.normalizeAddress)
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.bluetoothPoweredOn else { return }
-            guard notification === self.deviceConnectNotification else { return }
-            if let key = normalizedKey, self.pairedDevices.contains(where: { $0.id == key }) {
-                return
-            }
-            // A device not yet in our paired list connected ACL (e.g., freshly paired in System Settings).
-            // Refresh immediately and once more shortly after pairing completes so its Classic peer is hydrated.
-            self.refreshPairedDevices(force: true)
-            self.pendingDeviceConnectRefresh?.cancel()
-            let followUp = DispatchWorkItem { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, notification === self.deviceConnectNotification else { return }
-                    self.refreshPairedDevices(force: true)
-                }
-            }
-            self.pendingDeviceConnectRefresh = followUp
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2, execute: followUp)
-        }
     }
 
     // MARK: - Multi-Device Classic HID Session Management
@@ -617,9 +584,10 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             return
         }
         if !isServicePublished { startService() }
+        let isKnownPaired = pairedDevices.contains(where: { $0.id == key })
         guard isServicePublished,
               let device = IOBluetoothDevice(addressString: address),
-              device.isPaired() else {
+              isKnownPaired || device.isPaired() else {
             logger.log(.hid, "Select a paired device before connecting (\(address)).")
             return
         }
@@ -917,7 +885,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
             let key = PairedClassicDevice.normalizeAddress(rawAddress)
             let known = self.pairedDevices.first(where: { $0.id == key })
-            guard device.isPaired() || known != nil else {
+            guard known != nil || device.isPaired() else {
                 self.logger.log(.hid, "Ignored incoming PSM \(channel.psm) from unpaired peer (\(key)); refreshing paired peers.")
                 self.refreshPairedDevices(force: true)
                 return
@@ -1025,7 +993,7 @@ extension ClassicHIDTransport: IOBluetoothL2CAPChannelDelegate {
                 self.failConnection(for: session.key, reason: "PSM \(channel.psm) open failed (\(error))")
                 return
             }
-            if let liveName = device.name, !liveName.isEmpty {
+            if let liveName = PairedClassicDevice.classicDisplayName(device.name, address: session.key) {
                 session.name = liveName
             }
             self.logger.log(.hid, "[\(session.name)] Open PSM \(channel.psm) MTU=\(channel.outgoingMTU)")
