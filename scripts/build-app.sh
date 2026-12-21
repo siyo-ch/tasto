@@ -43,22 +43,42 @@ if [[ -d "$ROOT_DIR/Resources/Tasto.icon" ]]; then
 fi
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 
-# Prefer a valid local Apple Development identity so macOS TCC remembers
-# Accessibility & Bluetooth permissions across rebuilds; fall back to ad-hoc.
+# Prefer Developer ID Application (matches installed /Applications/Tasto.app TCC
+# trust) or a valid local Apple Development identity; fall back cleanly if a
+# stale keychain certificate fails to sign.
 SIGN_IDENTITY="${TASTO_SIGN_IDENTITY:-}"
-if [[ -z "$SIGN_IDENTITY" ]]; then
-  SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
-    | grep 'Apple Development:' \
-    | grep -v 'REVOKED' \
-    | head -n 1 \
-    | awk '{print $2}' || true)"
+if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
+  CANDIDATE_IDENTITIES=("$SIGN_IDENTITY")
+elif [[ "$SIGN_IDENTITY" == "-" ]]; then
+  CANDIDATE_IDENTITIES=()
+else
+  CANDIDATE_IDENTITIES=()
+  while IFS= read -r id; do
+    [[ -n "$id" ]] && CANDIDATE_IDENTITIES+=("$id")
+  done < <(
+    {
+      security find-identity -v -p codesigning 2>/dev/null | grep 'Developer ID Application:' | grep -v 'REVOKED' || true
+      security find-identity -v -p codesigning 2>/dev/null | grep 'Apple Development:' | grep -v 'REVOKED' || true
+    } | awk '{print $2}'
+  )
 fi
 
-if [[ -n "$SIGN_IDENTITY" ]]; then
-  echo "==> Signing with Apple Development identity: ${SIGN_IDENTITY} (unsandboxed)"
-  codesign --force --deep --timestamp=none --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
-else
-  echo "==> No valid Apple Development identity found; using ad-hoc signature (-)"
+SIGNED=0
+for identity in "${CANDIDATE_IDENTITIES[@]+"${CANDIDATE_IDENTITIES[@]}"}"; do
+  echo "==> Signing with identity: ${identity} (unsandboxed)"
+  if codesign --force --deep --timestamp=none --sign "$identity" "$APP_BUNDLE"; then
+    SIGNED=1
+    break
+  fi
+  echo "Warning: signing with ${identity} failed; trying next fallback..." >&2
+done
+
+if [[ "$SIGNED" -eq 0 ]]; then
+  if [[ -n "$SIGN_IDENTITY" && "$SIGN_IDENTITY" != "-" ]]; then
+    echo "Error: failed to sign with requested TASTO_SIGN_IDENTITY=${SIGN_IDENTITY}" >&2
+    exit 1
+  fi
+  echo "==> No usable signing identity succeeded; using ad-hoc signature (-)"
   codesign --force --deep --sign - "$APP_BUNDLE"
 fi
 
