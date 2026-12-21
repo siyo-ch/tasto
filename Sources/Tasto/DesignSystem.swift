@@ -493,16 +493,19 @@ final class PopoverWindowSizerView: NSView {
 
 struct TastoMark: View {
     let isConnected: Bool
+    var size: CGFloat = 22
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let palette = TastoPalette(colorScheme: colorScheme)
+        let scale = size / 22.0
+        let outerRadius = 6.0 * scale
 
         ZStack {
             // Alabaster (Light) / Matte Obsidian (Dark) squircle
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
+            RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                 .fill(
                     LinearGradient(
                         colors: palette.isDark
@@ -513,7 +516,7 @@ struct TastoMark: View {
                     )
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
                         .strokeBorder(
                             palette.isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
                             lineWidth: 0.75
@@ -523,7 +526,7 @@ struct TastoMark: View {
 
             // Outer Swiss Mid-Slate track + inset Pure White solid volume level
             ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 3.0, style: .continuous)
+                RoundedRectangle(cornerRadius: 3.0 * scale, style: .continuous)
                     .fill(
                         LinearGradient(
                             colors: [
@@ -534,21 +537,21 @@ struct TastoMark: View {
                             endPoint: .bottom
                         )
                     )
-                    .frame(width: 9.5, height: 15.5)
+                    .frame(width: 9.5 * scale, height: 15.5 * scale)
 
                 UnevenRoundedRectangle(
                     topLeadingRadius: 0,
-                    bottomLeadingRadius: 2.0,
-                    bottomTrailingRadius: 2.0,
+                    bottomLeadingRadius: 2.0 * scale,
+                    bottomTrailingRadius: 2.0 * scale,
                     topTrailingRadius: 0,
                     style: .continuous
                 )
                 .fill(Color.white)
-                .frame(width: 7.5, height: 8.5)
-                .padding(.bottom, 1.0)
+                .frame(width: 7.5 * scale, height: 8.5 * scale)
+                .padding(.bottom, 1.0 * scale)
             }
         }
-        .frame(width: 22, height: 22)
+        .frame(width: size, height: size)
         .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange, value: isConnected)
     }
 }

@@ -44,8 +44,7 @@ struct L10n: Sendable {
 
     // MARK: - Header & Toolbar
 
-    var hideInspectorHelp: String { t("收起设置与日志", "Hide Settings & Logs") }
-    var showInspectorHelp: String { t("展开设置与日志", "Show Settings & Logs") }
+    var showInspectorHelp: String { t("打开设置", "Open Settings") }
     var openWindowHelp: String { t("打开独立窗口", "Open Window") }
     var quitAppHelp: String { t("退出 Tasto", "Quit Tasto") }
     var addDeviceHelp: String { t("管理设备与蓝牙设置", "Manage Devices & Bluetooth") }
@@ -201,8 +200,36 @@ struct L10n: Sendable {
 
     // MARK: - Inspector & Settings
 
+    var tabGeneral: String { t("通用", "General") }
+    var tabBluetooth: String { t("蓝牙与 HID", "Bluetooth & HID") }
+    var tabLogs: String { t("连接日志", "Logs") }
+    var generalSubtitle: String { t("管理启动方式、快捷键浮窗和软件更新", "Manage startup, shortcut feedback and updates") }
+    var shortcutsSubtitle: String { t("点击快捷键进行录制", "Click a shortcut to record a new combination") }
+    var bluetoothSubtitle: String { t("设置设备模式并查看本机蓝牙状态", "Choose a device profile and check Bluetooth status") }
+    var mediaShortcuts: String { t("媒体与音量", "Media & Volume") }
+    var deviceShortcuts: String { t("设备与工具", "Device & Utility") }
+    var tabShortcuts: String { t("快捷键", "Shortcuts") }
+    var customizeShortcuts: String { t("自定义快捷键…", "Customize Shortcuts…") }
+    var enableShortcuts: String { t("启用全局快捷键", "Enable Global Shortcuts") }
+    var accessibilityGranted: String { t("辅助功能已授权", "Accessibility granted") }
+    var recordShortcut: String { t("录制快捷键", "Record Shortcut") }
+    var clearShortcut: String { t("清除快捷键", "Clear Shortcut") }
+    var pressKeys: String { t("请按键…", "Press keys…") }
+    var shortcutHint: String { t("请配合 ⌥ / ⌃ / ⌘ 组合键", "Include ⌥, ⌃, or ⌘") }
+    var shortcutInstructions: String { t("按 Esc 取消，按 Delete 清除", "Esc to cancel, Delete to clear") }
+    var resetShortcuts: String { t("恢复默认 (⌥ + 媒体键)", "Reset to Defaults") }
+
+    func shortcutTitle(_ action: HotkeyAction) -> String {
+        switch action {
+        case .volumeUp: return t("音量 +", "Volume Up")
+        case .volumeDown: return t("音量 −", "Volume Down")
+        case .cycleTargetDevice: return t("切换受控设备", "Switch Target Device")
+        default: return action.command.map(commandLabel) ?? ""
+        }
+    }
+
     var tabSettings: String { t("偏好设置", "Settings") }
-    func tabLogs(count: Int) -> String { t("连接日志 (\(count))", "Logs (\(count))") }
+    var settingsWindowTitle: String { t("Tasto 设置", "Tasto Settings") }
 
     var hudSettingTitle: String { t("快捷键浮窗 HUD", "Shortcut HUD Overlay") }
     var hudSettingSubtitle: String { t("按键时在屏幕下方轻提示", "Floating pill on key press") }
@@ -214,11 +241,11 @@ struct L10n: Sendable {
     var launchAtLoginOpenSettings: String { t("去允许", "Approve") }
     var launchAtLoginMoveToAppsHint: String { t("请先将 Tasto 移至「应用程序」文件夹", "Move Tasto to Applications first") }
 
-    func updatesTitle(version: String) -> String { t("检查更新 · v\(version)", "Updates · v\(version)") }
-    var updatesAutoSubtitle: String { t("自动检查新版本提醒", "Notify when a new version is out") }
+    var updatesTitle: String { t("软件更新", "Software Updates") }
+    var updatesAutoSubtitle: String { t("自动检查更新", "Automatically check for updates") }
     var updatesChecking: String { t("正在检查…", "Checking…") }
     var updatesUpToDate: String { t("已是最新版本", "Up to date") }
-    var updatesFailed: String { t("检查失败，请稍后重试", "Check failed · try again later") }
+    var updatesFailed: String { t("检查失败，请稍后重试", "Check failed, try again later") }
     func updatesAvailableSubtitle(version: String) -> String { t("发现新版本 v\(version)", "v\(version) available") }
     var updatesCheckAction: String { t("检查", "Check") }
     var updatesDownloadAction: String { t("去下载", "Download") }
@@ -230,7 +257,10 @@ struct L10n: Sendable {
     var hidProfileRemote: String { t("遥控器（推荐）", "Remote (Default)") }
     var hidProfileKeyboard: String { t("键盘 CoD", "Keyboard CoD") }
 
-    var chipSoftKeyboard: String { t("软键盘", "Keyboard") }
+    var hidProfileHint: String {
+        t("遥控器模式保留屏幕键盘。切换模式会断开当前连接。", "Remote keeps the on-screen keyboard available. Changing profiles disconnects active devices.")
+    }
+    var chipSoftKeyboard: String { t("软键盘", "Soft Keyboard") }
     var chipSoftKeyboardSent: String { t("已发送", "Sent") }
     var chipSoftKeyboardHelp: String {
         t("向已连接设备发送软键盘显示/隐藏指令（iOS/iPadOS）", "Toggle on-screen keyboard on the connected iOS/iPadOS device")
@@ -252,6 +282,19 @@ struct L10n: Sendable {
     var logsCopy: String { t("复制", "Copy") }
     var logsCopied: String { t("已复制", "Copied") }
     var logsClear: String { t("清空", "Clear") }
+
+    func sidebarVersionLabel(_ version: String) -> String {
+        t("版本 \(version)", "Version \(version)")
+    }
+    var infoHostName: String { t("本机蓝牙名称", "Host Name") }
+    var infoHIDService: String { t("HID 服务状态", "HID Service") }
+    func infoHIDActive(psm: UInt16) -> String {
+        let hex = String(format: "0x%04X", psm)
+        return t("已发布 (PSM \(hex))", "Active (PSM \(hex))")
+    }
+    var infoHIDInactive: String { t("未发布", "Inactive") }
+    var infoPairedPeers: String { t("已配对设备", "Paired Devices") }
+    var infoAppVersion: String { t("应用版本", "Version") }
 
     // MARK: - Floating HUD
 

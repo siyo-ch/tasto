@@ -50,6 +50,17 @@ final class FloatingHUDController {
         )
     }
 
+    func showTarget(deviceName: String) {
+        present(
+            symbolName: "arrow.triangle.2.circlepath",
+            title: L10n().shortcutTitle(.cycleTargetDevice),
+            subtitle: deviceName,
+            tone: .active,
+            direction: .center,
+            duration: 1.1
+        )
+    }
+
     func showConnecting(deviceName: String) {
         let l10n = L10n()
         present(

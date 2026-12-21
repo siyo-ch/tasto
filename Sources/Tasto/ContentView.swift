@@ -6,9 +6,20 @@ enum RemoteSurface {
     case popover
 }
 
-private enum InspectorTab: Hashable {
-    case settings
-    case logs
+private final class MenuBarAnchorNSView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct MenuBarWindowAnchor: NSViewRepresentable {
+    let coordinator: TastoCoordinator
+
+    func makeNSView(context: Context) -> NSView {
+        let view = MenuBarAnchorNSView()
+        coordinator.menuBarAnchor = view
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 struct RemoteDeckView: View {
@@ -16,7 +27,6 @@ struct RemoteDeckView: View {
     @ObservedObject var coordinator: TastoCoordinator
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
-    @ObservedObject var logger: LogStore
     @ObservedObject var launchAtLogin: LaunchAtLoginController
     @ObservedObject var updater: UpdateChecker
 
@@ -26,17 +36,9 @@ struct RemoteDeckView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.openWindow) private var openWindow
 
-    @State private var showInspector = false
     @State private var showPairingGuide = false
-    @State private var inspectorTab: InspectorTab = .settings
     @State private var highlightedCommand: MediaCommand?
     @State private var highlightResetTask: Task<Void, Never>?
-    @State private var copiedLogsRecently = false
-    @State private var keyboardSentRecently = false
-    @State private var refreshedRecently = false
-    @State private var bluetoothOpenedRecently = false
-    @State private var awaitingManualRefresh = false
-    @State private var chipFeedbackResetTask: Task<Void, Never>?
 
     private var isConnected: Bool {
         hid.isReadyToSend
@@ -63,10 +65,6 @@ struct RemoteDeckView: View {
                 deviceStageCard(palette: palette, l10n: l10n)
                 remoteDeckTray(palette: palette, l10n: l10n)
                 hotkeyDockCard(palette: palette, l10n: l10n)
-
-                if showInspector {
-                    inspectorPanel(palette: palette, l10n: l10n)
-                }
             }
             .padding(.horizontal, TastoLayout.outerPadding)
             .padding(.bottom, TastoLayout.outerPadding)
@@ -78,6 +76,7 @@ struct RemoteDeckView: View {
             if surface == .popover {
                 GeometryReader { proxy in
                     PopoverWindowSizer(targetSize: proxy.size)
+                        .background(MenuBarWindowAnchor(coordinator: coordinator))
                 }
                 .allowsHitTesting(false)
             } else {
@@ -116,14 +115,6 @@ struct RemoteDeckView: View {
             guard let feedback = coordinator.lastFeedback else { return }
             triggerCommandHighlight(feedback.command)
         }
-        .onChange(of: hid.isRefreshingDevices) { wasRefreshing, isRefreshing in
-            if wasRefreshing && !isRefreshing && awaitingManualRefresh {
-                awaitingManualRefresh = false
-                if showInspector {
-                    flashChipFeedback(.refresh, duration: 1.1)
-                }
-            }
-        }
         .onChange(of: hid.connectedCount) { oldCount, newCount in
             if newCount > oldCount {
                 showPairingGuide = false
@@ -134,7 +125,6 @@ struct RemoteDeckView: View {
         }
         .onDisappear {
             highlightResetTask?.cancel()
-            chipFeedbackResetTask?.cancel()
         }
         .animation(stateAnim, value: isConnected)
         .animation(stateAnim, value: hid.connectedCount)
@@ -171,10 +161,9 @@ struct RemoteDeckView: View {
 
                         GlassIconButton(
                             "slider.horizontal.3",
-                            isActive: showInspector,
-                            help: showInspector ? l10n.hideInspectorHelp : l10n.showInspectorHelp
+                            help: l10n.showInspectorHelp
                         ) {
-                            showInspector.toggle()
+                            coordinator.openSettingsWindow()
                         }
 
                         if surface == .popover {
@@ -804,34 +793,44 @@ struct RemoteDeckView: View {
                         NativePopupMenuButton(
                             entries: {
                                 HotkeyModifier.allCases.map { mod in
-                                    .item(
-                                        title: mod.rawValue,
-                                        isChecked: hotkeys.modifier == mod
-                                    ) {
-                                        hotkeys.modifier = mod
+                                    .item(title: mod.rawValue, isChecked: hotkeys.shortcuts.activePreset == mod) {
+                                        hotkeys.applyPreset(mod)
                                     }
-                                }
+                                } + [
+                                    .separator,
+                                    .item(title: l10n.customizeShortcuts) { coordinator.openSettingsWindow(tab: .shortcuts) }
+                                ]
                             },
                             helpText: l10n.hotkeyModifierHelp,
                             accessibilityLabelText: l10n.hotkeyModifierHelp
                         ) {
                             HStack(spacing: 3) {
-                                ForEach(hotkeys.modifier.symbols, id: \.self) { sym in
-                                    KeycapBadge(
-                                        sym,
-                                        isAccent: hotkeys.isEnabled && hotkeys.isAccessibilityTrusted,
-                                        interactive: true
-                                    )
+                                let active = hotkeys.isEnabled && hotkeys.isAccessibilityTrusted
+                                if let preset = hotkeys.shortcuts.volumePreset {
+                                    ForEach(preset.symbols, id: \.self) { sym in
+                                        KeycapBadge(sym, isAccent: active, interactive: true)
+                                    }
+                                } else {
+                                    ForEach([HotkeyAction.volumeUp, .volumeDown]) { action in
+                                        let binding = hotkeys.shortcuts[action]
+                                        KeycapBadge(binding?.compactLabel ?? "—", isAccent: active && binding != nil, interactive: true)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.65)
+                                            .frame(maxWidth: 66)
+                                            .accessibilityLabel(l10n.shortcutTitle(action) + " " + (binding?.compactLabel ?? "—"))
+                                    }
                                 }
                             }
                             .contentShape(RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous))
                         }
 
-                        Text("+")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.textTertiary)
+                        if hotkeys.shortcuts.volumePreset != nil {
+                            Text("+")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.textTertiary)
 
-                        KeycapBadge(symbol: "speaker.wave.2.fill", isAccent: false)
+                            KeycapBadge(symbol: "speaker.wave.2.fill", isAccent: false)
+                        }
                     }
                     .fixedSize()
                 }
@@ -930,170 +929,6 @@ struct RemoteDeckView: View {
         .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
 
-    // MARK: - 5. Expandable Preferences & Diagnostics Inspector
-
-    private func inspectorPanel(palette: TastoPalette, l10n: L10n) -> some View {
-        let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
-
-        return VStack(spacing: 12) {
-            Picker("", selection: $inspectorTab) {
-                Text(l10n.tabSettings).tag(InspectorTab.settings)
-                Text(l10n.tabLogs(count: logger.entries.count)).tag(InspectorTab.logs)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-
-            if inspectorTab == .settings {
-                settingsInspectorContent(palette: palette, l10n: l10n)
-            } else {
-                logsInspectorContent(palette: palette, l10n: l10n)
-            }
-        }
-        .padding(TastoLayout.cardPadding)
-        .background(shape.fill(palette.sectionFill))
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
-    }
-
-    private func settingsInspectorContent(palette: TastoPalette, l10n: L10n) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(l10n.hudSettingTitle)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                    Text(l10n.hudSettingSubtitle)
-                        .font(.system(size: 10.5, weight: .regular))
-                        .foregroundStyle(palette.textSecondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-
-                Button {
-                    coordinator.previewHUD()
-                } label: {
-                    Text(l10n.hudPreview)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
-                        .contentShape(Capsule(style: .continuous))
-                        .tastoLiquidGlass(
-                            in: Capsule(style: .continuous),
-                            interactive: true,
-                            reduceTransparency: reduceTransparency,
-                            fallbackColor: palette.fallbackGlassFill
-                        )
-                }
-                .buttonStyle(.plain)
-
-                Toggle("", isOn: $coordinator.showHUD)
-                    .labelsHidden()
-                    .toggleStyle(.switch)
-                    .controlSize(.mini)
-                    .tint(palette.accentTint)
-            }
-
-            Rectangle()
-                .fill(palette.divider)
-                .frame(height: 0.5)
-
-            launchAtLoginRow(palette: palette, l10n: l10n)
-
-            Rectangle()
-                .fill(palette.divider)
-                .frame(height: 0.5)
-
-            updatesRow(palette: palette, l10n: l10n)
-
-            Rectangle()
-                .fill(palette.divider)
-                .frame(height: 0.5)
-
-            HStack {
-                Text(l10n.hidProfileTitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.textPrimary)
-                Spacer()
-                Picker("", selection: $hid.profileMode) {
-                    Text(l10n.hidProfileRemote).tag(HIDProfileMode.pureConsumerRemote)
-                    Text(l10n.hidProfileKeyboard).tag(HIDProfileMode.pureConsumerKeyboardCoD)
-                }
-                .labelsHidden()
-                .controlSize(.small)
-                .fixedSize()
-                .onChange(of: hid.profileMode) { _, _ in
-                    hid.startService()
-                }
-            }
-
-            TastoGlassGroup(spacing: 6) {
-                HStack(spacing: 6) {
-                    inspectorChipButton(
-                        keyboardSentRecently ? "checkmark" : "keyboard.chevron.compact.down",
-                        keyboardSentRecently ? l10n.chipSoftKeyboardSent : l10n.chipSoftKeyboard,
-                        isEnabled: isConnected,
-                        isHighlighted: keyboardSentRecently,
-                        help: isConnected ? l10n.chipSoftKeyboardHelp : l10n.chipSoftKeyboardDisabledHelp,
-                        palette: palette
-                    ) {
-                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
-                        coordinator.send(.ejectKeyboardToggle, source: .ui)
-                        flashChipFeedback(.keyboard, duration: 0.9)
-                    }
-
-                    inspectorChipButton(
-                        refreshedRecently ? "checkmark" : "arrow.clockwise",
-                        refreshedRecently ? l10n.chipRefreshed : l10n.chipRefresh,
-                        isEnabled: !hid.isRefreshingDevices,
-                        isHighlighted: refreshedRecently,
-                        isSpinning: hid.isRefreshingDevices,
-                        help: l10n.chipRefreshHelp,
-                        palette: palette
-                    ) {
-                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
-                        awaitingManualRefresh = true
-                        hid.refreshPairedDevices(logResult: true, force: true)
-                    }
-
-                    inspectorChipButton(
-                        "dot.radiowaves.left.and.right",
-                        l10n.chipBluetooth,
-                        isEnabled: true,
-                        isHighlighted: bluetoothOpenedRecently,
-                        help: l10n.chipBluetoothHelp,
-                        palette: palette
-                    ) {
-                        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
-                        flashChipFeedback(.bluetooth, duration: 0.5)
-                        coordinator.openBluetoothSettings()
-                    }
-                }
-            }
-
-            HStack(spacing: 12) {
-                telemetryItem(title: "HOST", value: hid.hostName, palette: palette)
-                telemetryItem(
-                    title: "SDP",
-                    value: hid.isServicePublished ? String(format: "0x%04X", hid.publishedPSM) : "OFF",
-                    palette: palette
-                )
-                telemetryItem(title: "PEERS", value: "\(hid.pairedDevices.count)", palette: palette)
-                telemetryItem(title: "VER", value: updater.currentVersion, palette: palette)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous)
-                    .fill(palette.recessedTray)
-            )
-        }
-    }
-
     private func updateBannerCard(
         version: String,
         notes: String,
@@ -1157,302 +992,6 @@ struct RemoteDeckView: View {
         .background(shape.fill(palette.sectionFill))
         .clipShape(shape)
         .overlay(shape.strokeBorder(palette.accent.opacity(0.28), lineWidth: 0.75).allowsHitTesting(false))
-    }
-
-    private func launchAtLoginRow(palette: TastoPalette, l10n: L10n) -> some View {
-        let subtitle: String
-        let subtitleColor: Color
-        if launchAtLogin.requiresApproval {
-            subtitle = l10n.launchAtLoginNeedsApproval
-            subtitleColor = palette.caution
-        } else if launchAtLogin.statusError != nil {
-            subtitle = l10n.launchAtLoginMoveToAppsHint
-            subtitleColor = palette.caution
-        } else {
-            subtitle = l10n.launchAtLoginSubtitle
-            subtitleColor = palette.textSecondary
-        }
-
-        let binding = Binding<Bool>(
-            get: { launchAtLogin.isEnabled },
-            set: { launchAtLogin.setEnabled($0) }
-        )
-
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(l10n.launchAtLoginTitle)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(subtitleColor)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-
-            if launchAtLogin.requiresApproval {
-                Button {
-                    launchAtLogin.openLoginItemsSettings()
-                } label: {
-                    Text(l10n.launchAtLoginOpenSettings)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.caution)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 9)
-                        .frame(height: 24)
-                        .contentShape(Capsule(style: .continuous))
-                        .tastoLiquidGlass(
-                            in: Capsule(style: .continuous),
-                            tint: palette.caution.opacity(0.18),
-                            interactive: true,
-                            reduceTransparency: reduceTransparency,
-                            fallbackColor: palette.fallbackGlassFill
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-
-            Toggle("", isOn: binding)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .tint(palette.accentTint)
-        }
-    }
-
-    private func updatesRow(palette: TastoPalette, l10n: L10n) -> some View {
-        let subtitle: String
-        let subtitleColor: Color
-        switch updater.state {
-        case .idle:
-            subtitle = l10n.updatesAutoSubtitle
-            subtitleColor = palette.textSecondary
-        case .checking:
-            subtitle = l10n.updatesChecking
-            subtitleColor = palette.textSecondary
-        case .upToDate:
-            subtitle = l10n.updatesUpToDate
-            subtitleColor = palette.accent
-        case let .available(version, _):
-            subtitle = l10n.updatesAvailableSubtitle(version: version)
-            subtitleColor = palette.accent
-        case .failed:
-            subtitle = l10n.updatesFailed
-            subtitleColor = palette.caution
-        }
-
-        let isChecking = updater.state == .checking
-        let hasUpdate = updater.availableVersion != nil
-
-        return HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(l10n.updatesTitle(version: updater.currentVersion))
-                    .font(.system(size: 12, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                Text(subtitle)
-                    .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(subtitleColor)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-
-            Button {
-                if hasUpdate {
-                    updater.openDownloadPortal()
-                } else {
-                    updater.checkNow(manual: true)
-                }
-            } label: {
-                Text(hasUpdate ? l10n.updatesDownloadAction : l10n.updatesCheckAction)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(
-                        hasUpdate
-                            ? palette.accent
-                            : (isChecking ? palette.textTertiary.opacity(0.65) : palette.textPrimary)
-                    )
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 9)
-                    .frame(height: 24)
-                    .contentShape(Capsule(style: .continuous))
-                    .tastoLiquidGlass(
-                        in: Capsule(style: .continuous),
-                        tint: hasUpdate ? palette.accentTint.opacity(0.20) : nil,
-                        interactive: !isChecking,
-                        reduceTransparency: reduceTransparency,
-                        fallbackColor: hasUpdate ? palette.accentSoftFill : palette.fallbackGlassFill
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(isChecking)
-
-            Toggle("", isOn: $updater.autoCheckEnabled)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.mini)
-                .tint(palette.accentTint)
-        }
-    }
-
-    private func inspectorChipButton(
-        _ symbol: String,
-        _ title: String,
-        isEnabled: Bool,
-        isHighlighted: Bool = false,
-        isSpinning: Bool = false,
-        help: String,
-        palette: TastoPalette,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
-                    .rotationEffect(.degrees(isSpinning ? 360 : 0))
-                    .animation(
-                        isSpinning && !reduceMotion
-                            ? .linear(duration: 0.7).repeatForever(autoreverses: false)
-                            : .default,
-                        value: isSpinning
-                    )
-                Text(title)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-            }
-            .foregroundStyle(
-                isHighlighted
-                    ? palette.accent
-                    : (isEnabled ? palette.textPrimary : palette.textTertiary.opacity(0.65))
-            )
-            .frame(maxWidth: .infinity)
-            .frame(height: 28)
-            .contentShape(Capsule(style: .continuous))
-            .tastoLiquidGlass(
-                in: Capsule(style: .continuous),
-                tint: isHighlighted ? palette.accentTint.opacity(0.20) : nil,
-                interactive: isEnabled,
-                reduceTransparency: reduceTransparency,
-                fallbackColor: isHighlighted ? palette.accentSoftFill : palette.fallbackGlassFill
-            )
-        }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .opacity(isEnabled ? 1.0 : 0.65)
-        .help(help)
-        .accessibilityLabel(title)
-    }
-
-    private func telemetryItem(title: String, value: String, palette: TastoPalette) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                .tracking(0.8)
-                .foregroundStyle(palette.textTertiary)
-            Text(value)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(palette.textSecondary)
-                .lineLimit(1)
-        }
-    }
-
-    private func logsInspectorContent(palette: TastoPalette, l10n: L10n) -> some View {
-        VStack(spacing: 8) {
-            HStack {
-                Text(l10n.logsHeader)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.textSecondary)
-                Spacer()
-                Button(copiedLogsRecently ? l10n.logsCopied : l10n.logsCopy) {
-                    logger.copyAllToPasteboard()
-                    copiedLogsRecently = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                        copiedLogsRecently = false
-                    }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(copiedLogsRecently ? palette.accent : palette.textPrimary)
-                .padding(.trailing, 8)
-
-                Button(l10n.logsClear) {
-                    logger.clear()
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(palette.textSecondary)
-            }
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(logger.entries) { entry in
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                Text(entry.category.rawValue)
-                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(logCategoryColor(entry.category))
-                                    .frame(width: 24, alignment: .leading)
-                                Text(entry.message)
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(Color.white.opacity(0.86))
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .id(entry.id)
-                        }
-                    }
-                    .padding(8)
-                }
-                .frame(height: 146)
-                .background(
-                    RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous)
-                        .fill(palette.consoleFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: TastoLayout.compactRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
-                )
-                .onChange(of: logger.entries.count) { _, _ in
-                    if let last = logger.entries.last {
-                        proxy.scrollTo(last.id, anchor: .bottom)
-                    }
-                }
-            }
-        }
-    }
-
-    private func logCategoryColor(_ category: LogCategory) -> Color {
-        switch category {
-        case .system: return Color(red: 0.62, green: 0.68, blue: 0.78)
-        case .hid: return Color(red: 0.48, green: 0.77, blue: 0.51)
-        case .hotkey: return Color(red: 0.92, green: 0.72, blue: 0.28)
-        }
-    }
-
-    private enum ChipFeedbackKind {
-        case keyboard
-        case refresh
-        case bluetooth
-    }
-
-    private func flashChipFeedback(_ kind: ChipFeedbackKind, duration: Double) {
-        chipFeedbackResetTask?.cancel()
-        keyboardSentRecently = (kind == .keyboard)
-        refreshedRecently = (kind == .refresh)
-        bluetoothOpenedRecently = (kind == .bluetooth)
-
-        chipFeedbackResetTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            keyboardSentRecently = false
-            refreshedRecently = false
-            bluetoothOpenedRecently = false
-        }
     }
 
     private func triggerCommandHighlight(_ command: MediaCommand) {

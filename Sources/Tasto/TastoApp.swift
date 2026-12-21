@@ -11,12 +11,10 @@ final class TastoCoordinator: ObservableObject {
     let updater: UpdateChecker
 
     lazy var hotkeys: GlobalHotkeyMonitor = {
-        let monitor = GlobalHotkeyMonitor(logger: logger) { [weak self] cmd in
+        let monitor = GlobalHotkeyMonitor(logger: logger, onCycle: { [weak self] in
+            self?.cycleTargetDevice()
+        }) { [weak self] cmd in
             self?.send(cmd, source: .hotkey)
-        }
-        if let savedRaw = UserDefaults.standard.string(forKey: Self.modifierDefaultsKey),
-           let savedModifier = HotkeyModifier(rawValue: savedRaw) {
-            monitor.modifier = savedModifier
         }
         let hasSavedEnabled = UserDefaults.standard.object(forKey: Self.hotkeysEnabledDefaultsKey) != nil
         let shouldEnable = hasSavedEnabled
@@ -27,6 +25,30 @@ final class TastoCoordinator: ObservableObject {
         }
         return monitor
     }()
+
+    @Published var selectedSettingsTab: SettingsTab = .general
+    private let settingsWindowController = SettingsWindowController()
+    weak var menuBarAnchor: NSView?
+
+    func openSettingsWindow(tab: SettingsTab? = nil) {
+        if let tab { selectedSettingsTab = tab }
+
+        // A native menu may temporarily own key focus during Customize Shortcuts.
+        let keyWindow = NSApp.keyWindow
+        let popover = menuBarAnchor?.window
+        let source = popover?.isVisible == true ? popover : keyWindow
+        let screen = source?.screen ?? NSScreen.main
+        if let source, source === popover || source.className.contains("MenuBarExtra") {
+            source.orderOut(nil)
+            // Let menu tracking finish restoring focus before making Settings key.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.settingsWindowController.show(for: self, on: screen)
+            }
+        } else {
+            settingsWindowController.show(for: self, on: screen)
+        }
+    }
 
     @Published private(set) var lastFeedback: CommandFeedback?
     @Published var selectedTargetAddress: String? {
@@ -64,7 +86,6 @@ final class TastoCoordinator: ObservableObject {
     private static let broadcastDefaultsKey = "tasto.broadcastAllConnected"
     private static let pinnedDevicesDefaultsKey = "tasto.pinnedDevices"
     private static let showHUDDefaultsKey = "tasto.showHUD"
-    private static let modifierDefaultsKey = "tasto.hotkeyModifier"
     private static let hotkeysEnabledDefaultsKey = "tasto.hotkeysEnabled"
     private static let onboardingCompletedDefaultsKey = "tasto.hasCompletedOnboarding"
 
@@ -235,12 +256,6 @@ final class TastoCoordinator: ObservableObject {
             guard let self else { return }
             self.hid.startService()
             self.hid.refreshPairedDevices()
-            self.hotkeys.$modifier
-                .dropFirst()
-                .sink { newMod in
-                    UserDefaults.standard.set(newMod.rawValue, forKey: Self.modifierDefaultsKey)
-                }
-                .store(in: &self.cancellables)
             self.hotkeys.$isEnabled
                 .dropFirst()
                 .sink { enabled in
@@ -287,6 +302,32 @@ final class TastoCoordinator: ObservableObject {
         broadcastToAllConnected = false
         selectedTargetAddress = device.id
         logger.log(.system, "Active control target switched -> \(device.name) (0 ms)")
+    }
+
+    private func cycleTargetDevice() {
+        let devices = hid.connectedDevices
+        guard devices.count >= 2 else {
+            logger.log(.hotkey, "Switch target requires two connected devices")
+            if showHUD {
+                if devices.isEmpty { hud.showDisconnected() }
+                else { hud.showTarget(deviceName: activeControlLabel) }
+            }
+            return
+        }
+        let current = isBroadcastActive ? nil : effectiveTargetAddresses.first
+        if let next = Self.nextTargetIndex(in: devices.map(\.id), current: current) {
+            selectConnectedTarget(devices[next])
+        } else {
+            broadcastToAllConnected = true
+        }
+        logger.log(.hotkey, "Target switched to \(activeControlLabel)")
+        if showHUD { hud.showTarget(deviceName: activeControlLabel) }
+    }
+
+    /// With multiple peers, nil represents Sync All between the last peer and the first.
+    nonisolated static func nextTargetIndex(in addresses: [String], current: String?) -> Int? {
+        guard let current, let index = addresses.firstIndex(of: current) else { return addresses.indices.first }
+        return index + 1 < addresses.count ? index + 1 : nil
     }
 
     func connectAllVisibleDevices() {
@@ -414,7 +455,6 @@ struct TastoApp: App {
                 coordinator: coordinator,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
-                logger: coordinator.logger,
                 launchAtLogin: coordinator.launchAtLogin,
                 updater: coordinator.updater
             )
@@ -425,6 +465,7 @@ struct TastoApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
+        .commands { SettingsCommands(coordinator: coordinator) }
 
         MenuBarExtra {
             RemoteDeckView(
@@ -432,7 +473,6 @@ struct TastoApp: App {
                 coordinator: coordinator,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
-                logger: coordinator.logger,
                 launchAtLogin: coordinator.launchAtLogin,
                 updater: coordinator.updater
             )
@@ -444,5 +484,18 @@ struct TastoApp: App {
             MenuBarStatusIcon(hid: coordinator.hid)
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private struct SettingsCommands: Commands {
+    @ObservedObject var coordinator: TastoCoordinator
+
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button(L10n().tabSettings + "…") {
+                coordinator.openSettingsWindow()
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
     }
 }

@@ -16,15 +16,69 @@ final class GlobalHotkeyMonitor: ObservableObject {
             }
         }
     }
-    @Published var modifier: HotkeyModifier = .option {
+    @Published private(set) var shortcuts: ShortcutTable {
         didSet {
-            sharedState.resetGesture()
-            sharedState.modifier = modifier
-            logger.log(.hotkey, "Hotkey modifier changed to \(modifier.rawValue)")
+            sharedState.table = shortcuts
+            shortcuts.save(to: defaults)
+        }
+    }
+    @Published private(set) var recording: HotkeyAction?
+    @Published private(set) var invalidRecording = false
+    private var hintTask: Task<Void, Never>?
+
+    func applyPreset(_ modifier: HotkeyModifier) {
+        cancelRecording()
+        shortcuts.apply(modifier)
+        logger.log(.hotkey, "Media shortcuts changed to \(modifier.rawValue)")
+    }
+
+    func resetShortcuts() {
+        cancelRecording()
+        shortcuts = ShortcutTable()
+        logger.log(.hotkey, "Restored default shortcuts")
+    }
+
+    func clearShortcut(_ action: HotkeyAction) {
+        cancelRecording()
+        shortcuts.set(nil, for: action)
+    }
+
+    func beginRecording(_ action: HotkeyAction) {
+        cancelRecording()
+        sharedState.resetGesture()
+        recording = action
+        sharedState.capture = { [weak self] binding in self?.record(binding) }
+    }
+
+    func cancelRecording() {
+        sharedState.capture = nil
+        recording = nil
+        hintTask?.cancel()
+        invalidRecording = false
+    }
+
+    func record(_ binding: ShortcutBinding) {
+        guard let action = recording else { return }
+        switch binding.recordingResult {
+        case .cancel: cancelRecording()
+        case .clear: clearShortcut(action)
+        case .bind(let shortcut):
+            cancelRecording()
+            shortcuts.set(shortcut, for: action)
+            logger.log(.hotkey, "Updated shortcut for \(action.rawValue)")
+        case .invalid:
+            invalidRecording = true
+            hintTask?.cancel()
+            hintTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1.6))
+                if !Task.isCancelled { self?.invalidRecording = false }
+            }
         }
     }
 
+    private let defaults: UserDefaults
     private let logger: LogStore
+    private let onCycle: @MainActor () -> Void
     private let onCommand: @MainActor (MediaCommand) -> Void
 
     private var eventTap: CFMachPort?
@@ -34,24 +88,40 @@ final class GlobalHotkeyMonitor: ObservableObject {
 
     /// State accessed strictly on the main runloop (where the CGEventTap source and timers run).
     final class CallbackContext: @unchecked Sendable {
-        var modifier: HotkeyModifier = .option
+        var table = ShortcutTable() {
+            didSet { resetGesture() }
+        }
+        var modifier: HotkeyModifier {
+            get { table.activePreset ?? .option }
+            set { table.apply(newValue) }
+        }
         var tap: CFMachPort?
-        var swallowedKeyCodes = Set<Int32>()
+        var capture: ((ShortcutBinding) -> Void)?
+        // Tagged triggers keep virtual key codes distinct from NX codes (e.g. A and Volume Up).
+        private var swallowed = Set<ShortcutTrigger>()
+        private var captured = Set<ShortcutTrigger>()
         private var burst: VolumeBurst = .idle
-        private var held: MediaKeyEvent?
+        private var burstModifiers: ShortcutModifiers = []
+        private var held: (binding: ShortcutBinding, command: MediaCommand)?
         private var holdRepeatTimer: Timer?
         private var holdRepeatCount = 0
         private var lastTriggerTime: TimeInterval = 0
 
+        let cycle: () -> Void
         let handler: (MediaCommand, Bool) -> Void
         let log: (String) -> Void
         let liveFlags: () -> CGEventFlags
+        let liveKeyState: (CGKeyCode) -> Bool
 
         init(handler: @escaping (MediaCommand, Bool) -> Void, log: @escaping (String) -> Void,
-             liveFlags: @escaping () -> CGEventFlags = GlobalHotkeyMonitor.liveModifierFlags) {
+             cycle: @escaping () -> Void = {},
+             liveFlags: @escaping () -> CGEventFlags = GlobalHotkeyMonitor.liveModifierFlags,
+             liveKeyState: @escaping (CGKeyCode) -> Bool = { _ in true }) {
+            self.cycle = cycle
             self.handler = handler
             self.log = log
             self.liveFlags = liveFlags
+            self.liveKeyState = liveKeyState
         }
 
         func resetGesture() {
@@ -59,52 +129,93 @@ final class GlobalHotkeyMonitor: ObservableObject {
             cancelHoldRepeat()
         }
 
+        func resetTap() {
+            resetGesture()
+            swallowed.removeAll()
+            captured.removeAll()
+        }
+
         func flagsChanged(_ flags: CGEventFlags, at timestamp: CGEventTimestamp) {
             if burst.flagsChanged(flags, at: timestamp) {
                 log("Modifier cleared within 65 ms of a volume press; watching for adjacent steps")
-                // The transition can be transient. Keep the timer armed only if
-                // its independent live-state check still sees the shortcut.
-                if held != nil && GlobalHotkeyMonitor.isModifierMatched(modifier, flags: liveFlags()) { return }
+                if let held, held.binding.modifiers == ShortcutModifiers(flags: liveFlags()) { return }
             }
-            if held != nil && !GlobalHotkeyMonitor.isModifierMatched(modifier, flags: flags) {
+            if let held, held.binding.modifiers != ShortcutModifiers(flags: flags) {
                 cancelHoldRepeat(reason: "flagsChanged 0x\(String(flags.rawValue, radix: 16))")
             }
         }
 
-        /// Return true only for events owned by the remote shortcut.
         func handle(_ key: MediaKeyEvent, flags: CGEventFlags, at timestamp: CGEventTimestamp) -> Bool {
-            if !key.isDown {
-                if held?.code == key.code { cancelHoldRepeat(reason: "keyUp") }
-                return swallowedKeyCodes.remove(key.code) != nil
+            handle(.mediaKey(key.command), isDown: key.isDown, isRepeat: key.isRepeat, flags: flags, at: timestamp)
+        }
+
+        /// Only claim a release if its corresponding press was consumed, even across edits.
+        func handle(_ trigger: ShortcutTrigger, isDown: Bool, isRepeat: Bool,
+                    flags: CGEventFlags, at timestamp: CGEventTimestamp) -> Bool {
+            if !isDown {
+                if held?.binding.trigger == trigger { cancelHoldRepeat(reason: "keyUp") }
+                captured.remove(trigger)
+                return swallowed.remove(trigger) != nil
             }
 
-            let matched = GlobalHotkeyMonitor.isModifierMatched(modifier, flags: flags)
-            let wasDown = swallowedKeyCodes.contains(key.code)
-            // A repeat bit on the first down after a release is still a new detent.
-            let repeated = key.isRepeat && wasDown
-            if matched {
-                if !repeated { burst = key.isVolume ? .matched(timestamp) : .idle }
-            } else if key.isVolume && burst.continueIfRecent(flags, repeatingHeldKey: repeated, at: timestamp) {
-                log("Continuing volume burst without modifier flags: \(key.command.rawValue)")
+            let binding = ShortcutBinding(trigger: trigger, modifiers: ShortcutModifiers(flags: flags))
+            let wasDown = swallowed.contains(trigger)
+            let repeated = isRepeat && wasDown
+            if let capture {
+                swallowed.insert(trigger)
+                captured.insert(trigger)
+                if !isRepeat { capture(binding) }
+                return true
+            }
+            // A recorded press may still be held after the new binding becomes active.
+            if repeated && captured.contains(trigger) { return true }
+            if !isRepeat { captured.remove(trigger) }
+            if case .virtualKey = trigger, isRepeat {
+                guard wasDown else { return false }
+                guard held?.binding == binding else {
+                    if held?.binding.trigger == trigger { cancelHoldRepeat(reason: "modifier changed") }
+                    return true
+                }
+            }
+
+            let action: HotkeyAction
+            let matched: Bool
+            if let owner = table.action(for: binding) {
+                action = owner
+                matched = true
+                if !repeated {
+                    burst = trigger.isVolumeKey && owner.isVolume ? .matched(timestamp) : .idle
+                    burstModifiers = binding.modifiers
+                }
+            } else if trigger.isVolumeKey,
+                      let owner = table.action(for: ShortcutBinding(trigger: trigger, modifiers: burstModifiers)),
+                      owner.isVolume,
+                      burst.continueIfRecent(flags, repeatingHeldKey: repeated, at: timestamp) {
+                action = owner
+                matched = false
+                log("Continuing volume burst without modifier flags: \(action.rawValue)")
             } else {
                 resetGesture()
-                if key.isVolume || !flags.intersection([.maskAlternate, .maskControl, .maskCommand]).isEmpty {
-                    log("Passed through \(key.command.rawValue) flags=0x\(String(flags.rawValue, radix: 16)) repeat=\(key.isRepeat)")
+                if case .mediaKey(let command) = trigger {
+                    log("Passed through \(command.rawValue) flags=0x\(String(flags.rawValue, radix: 16)) repeat=\(isRepeat)")
                 }
                 return false
             }
 
-            swallowedKeyCodes.insert(key.code)
+            swallowed.insert(trigger)
             let now = ProcessInfo.processInfo.systemUptime
-            if !repeated || now - lastTriggerTime >= 0.065 {
+            if !repeated || (action.isVolume && now - lastTriggerTime >= 0.065) {
                 lastTriggerTime = now
-                handler(key.command, repeated)
+                if let command = action.command { handler(command, repeated) }
+                else { cycle() }
             }
-            // An isolated hardware repeat must not permanently disarm the timer.
-            // An unmodified continuation can supply real steps, never synthetic ones.
+            // An unmodified burst supplies real steps only. Isolated hardware repeats
+            // must leave the independent live-state timer armed.
             if !repeated {
                 cancelHoldRepeat()
-                if key.isVolume && matched { startHoldRepeat(key) }
+                if matched, action.isVolume, let command = action.command {
+                    startHoldRepeat(binding, command: command)
+                }
             }
             return true
         }
@@ -119,15 +230,19 @@ final class GlobalHotkeyMonitor: ObservableObject {
             holdRepeatCount = 0
         }
 
-        private func startHoldRepeat(_ key: MediaKeyEvent) {
-            held = key
+        private func startHoldRepeat(_ binding: ShortcutBinding, command: MediaCommand) {
+            held = (binding, command)
             let timer = Timer(fire: Date(timeIntervalSinceNow: 0.28), interval: 0.085, repeats: true) { [weak self] timer in
                 guard let self, let held = self.held else {
                     timer.invalidate()
                     return
                 }
+                if case .virtualKey(let code) = held.binding.trigger, !self.liveKeyState(code) {
+                    self.cancelHoldRepeat(reason: "live keyState released")
+                    return
+                }
                 let flags = self.liveFlags()
-                guard GlobalHotkeyMonitor.isModifierMatched(self.modifier, flags: flags) else {
+                guard held.binding.modifiers == ShortcutModifiers(flags: flags) else {
                     self.cancelHoldRepeat(reason: "live flags 0x\(String(flags.rawValue, radix: 16))")
                     return
                 }
@@ -147,22 +262,34 @@ final class GlobalHotkeyMonitor: ObservableObject {
     }
 
     private lazy var sharedState: CallbackContext = {
-        CallbackContext(
+        let context = CallbackContext(
             handler: { [weak self] command, isRepeat in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.logger.log(.hotkey, "Intercepted \(self.modifier.rawValue) + \(command.rawValue)\(isRepeat ? " (repeat)" : "") -> routing to remote")
+                    self.logger.log(.hotkey, "Intercepted \(command.rawValue)\(isRepeat ? " (repeat)" : "") -> routing to remote")
                     self.onCommand(command)
                 }
             },
             log: { [weak self] msg in
                 self?.logger.logAsync(.hotkey, msg)
+            },
+            cycle: { [weak self] in
+                Task { @MainActor in self?.onCycle() }
+            },
+            liveKeyState: { code in
+                CGEventSource.keyState(.hidSystemState, key: code)
             }
         )
+        context.table = shortcuts
+        return context
     }()
 
-    init(logger: LogStore, onCommand: @escaping @MainActor (MediaCommand) -> Void) {
+    init(logger: LogStore, defaults: UserDefaults = .standard,
+         onCycle: @escaping @MainActor () -> Void, onCommand: @escaping @MainActor (MediaCommand) -> Void) {
+        self.defaults = defaults
+        self.shortcuts = ShortcutTable.load(from: defaults)
         self.logger = logger
+        self.onCycle = onCycle
         self.onCommand = onCommand
         refreshAccessibilityStatus()
 
@@ -255,7 +382,6 @@ final class GlobalHotkeyMonitor: ObservableObject {
     func start() {
         stopTap()
         refreshAccessibilityStatus()
-        sharedState.modifier = modifier
 
         guard isAccessibilityTrusted else {
             logger.log(.hotkey, "Cannot start active CGEventTap without Accessibility permission. Click 'Grant' and enable Tasto in Privacy & Security -> Accessibility.")
@@ -268,7 +394,7 @@ final class GlobalHotkeyMonitor: ObservableObject {
         trustPollTimer = nil
 
         // NX_SYSDEFINED = 14 (delivers media / volume keys as NSEvent.subtype == 8)
-        // Also observe flagsChanged (pass-through only) so releasing Option/Control immediately stops hold-repeat.
+        // Observe flagsChanged without consuming it so modifier release stops hold-repeat.
         let nxSysDefinedType: CGEventType = CGEventType(rawValue: 14) ?? .null
         let eventMask: CGEventMask = (1 << nxSysDefinedType.rawValue)
             | (1 << CGEventType.keyDown.rawValue)
@@ -298,7 +424,7 @@ final class GlobalHotkeyMonitor: ObservableObject {
         self.eventTap = tap
         self.runLoopSource = source
         self.isTapRunning = true
-        logger.log(.hotkey, "Active CGEventTap STARTED for \(modifier.rawValue) + Volume/Media keys (session tap, NX + dedicated volume keys).")
+        logger.log(.hotkey, "Active CGEventTap STARTED for keyboard and media shortcuts.")
     }
 
     func stop() {
@@ -315,8 +441,7 @@ final class GlobalHotkeyMonitor: ObservableObject {
             }
             CFMachPortInvalidate(tap)
         }
-        sharedState.resetGesture()
-        sharedState.swallowedKeyCodes.removeAll()
+        sharedState.resetTap()
         sharedState.tap = nil
         eventTap = nil
         runLoopSource = nil
@@ -340,22 +465,15 @@ final class GlobalHotkeyMonitor: ObservableObject {
             CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_RightControl)) {
             flags.insert(.maskControl)
         }
-        return flags
-    }
-
-    nonisolated private static func isModifierMatched(_ modifier: HotkeyModifier, flags: CGEventFlags) -> Bool {
-        let hasOpt = flags.contains(.maskAlternate)
-        let hasCtrl = flags.contains(.maskControl)
-        let hasCmd = flags.contains(.maskCommand)
-
-        switch modifier {
-        case .option:
-            return hasOpt && !hasCtrl && !hasCmd
-        case .control:
-            return hasCtrl && !hasOpt && !hasCmd
-        case .controlOption:
-            return hasOpt && hasCtrl && !hasCmd
+        if CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Command)) ||
+            CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_RightCommand)) {
+            flags.insert(.maskCommand)
         }
+        if CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_Shift)) ||
+            CGEventSource.keyState(.hidSystemState, key: CGKeyCode(kVK_RightShift)) {
+            flags.insert(.maskShift)
+        }
+        return flags
     }
 
     private static let eventTapCallback: CGEventTapCallBack = { _, type, event, userInfo in
@@ -366,8 +484,7 @@ final class GlobalHotkeyMonitor: ObservableObject {
 
         // Re-enable automatically if macOS disables the tap due to timeout
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            ctx.resetGesture()
-            ctx.swallowedKeyCodes.removeAll()
+            ctx.resetTap()
             if let tap = ctx.tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
                 ctx.log("CGEventTap was disabled by system (\(type.rawValue)); re-enabled automatically.")
@@ -382,16 +499,14 @@ final class GlobalHotkeyMonitor: ObservableObject {
 
         let key: MediaKeyEvent
         if type == .keyDown || type == .keyUp {
-            guard let volume = MediaKeyEvent(
-                virtualKey: Int(event.getIntegerValueField(.keyboardEventKeycode)),
-                isDown: type == .keyDown,
-                isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-            ) else {
-                if type == .keyDown { ctx.resetGesture() }
-                return Unmanaged.passUnretained(event)
+            let code = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
+            let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            guard let volume = MediaKeyEvent(virtualKey: Int(code), isDown: type == .keyDown, isRepeat: isRepeat) else {
+                let handled = ctx.handle(.virtualKey(code), isDown: type == .keyDown, isRepeat: isRepeat,
+                                         flags: event.flags, at: event.timestamp)
+                return handled ? nil : Unmanaged.passUnretained(event)
             }
             key = volume
-            if key.isDown { ctx.log("Dedicated volume key: \(key.command.rawValue) repeat=\(key.isRepeat)") }
         } else {
             guard type.rawValue == 14, let ns = NSEvent(cgEvent: event),
                   ns.type == .systemDefined, ns.subtype.rawValue == 8,
