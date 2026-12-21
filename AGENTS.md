@@ -30,6 +30,7 @@ open build/Tasto.app
   - Publish the HID SDP record (`IOBluetoothSDPServiceRecord`) *before* registering incoming L2CAP open notifications on PSM `0x0011` (Control) and `0x0013` (Interrupt) on the active main runloop.
   - Always open and confirm the Classic ACL connection (`openConnection`) *before* opening outgoing L2CAP channels; never call outgoing L2CAP when `device.isConnected()` is false (avoids synchronous baseband retry deadlocks on macOS 27).
   - Always re-attach `channel.setDelegate(self)` on the returned channel after `openL2CAPChannelAsync`, because macOS 27 may return a different channel instance.
+- **Initial HID recovery** — On macOS 27, ghost incoming HID channels can cause `openL2CAPChannelAsync(PSM 17)` to fail with L2CAP error 454 while `IOBluetooth` logs `connectL2CAPCallback: (null)` and skips `l2capChannelOpenComplete`. Keep `HIDConnectionAttemptState`'s 2.5s watchdog for pre-connected/fast ACLs or PSM 19 and bounded reset/retry in `ClassicHIDTransport.swift`. Run synchronous `device.closeConnection()` only on `session.writeQueue`, never on `@MainActor`.
 - **HID Profile Mode & Soft Keyboard (`Eject 0xB8`)**:
   - Default `pureConsumerRemote` (`CoD 0x00250C`, subclass `0x0C`) keeps the iOS/iPadOS on-screen virtual keyboard visible.
   - Switching to `pureConsumerKeyboardCoD` (`0x002540`) restarts SDP and disconnects active sessions. Because macOS caps `setClassOfDevice` duration (30–120s), keep the 60s refresh timer active. If a remote phone caches old SDP/CoD metadata after switching modes, forget and re-pair on the phone.

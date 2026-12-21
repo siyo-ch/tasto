@@ -65,10 +65,12 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     @MainActor private final class ACLRequest: NSObject {
         weak var owner: ClassicHIDTransport?
         let sessionKey: String
+        let generation: UInt64
 
-        init(owner: ClassicHIDTransport, sessionKey: String) {
+        init(owner: ClassicHIDTransport, sessionKey: String, generation: UInt64) {
             self.owner = owner
             self.sessionKey = sessionKey
+            self.generation = generation
             super.init()
         }
 
@@ -78,14 +80,16 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
                 guard let self,
                       let owner = self.owner,
                       let session = owner.sessions[key],
-                      session.pendingACL === self else { return }
+                      session.pendingACL === self,
+                      session.attemptGeneration == self.generation,
+                      let target = session.targetDeviceForOutgoing else { return }
                 session.pendingACL = nil
-                guard status == kIOReturnSuccess, let device,
-                      device === session.targetDeviceForOutgoing else {
-                    owner.failConnection(for: key, reason: "ACL failed (\(status))")
-                    return
-                }
-                owner.openChannel(ClassicHIDTransport.control, device: device, for: session)
+                let elapsed = Date().timeIntervalSince(session.aclStartedAt ?? Date())
+                let action = session.attemptState.aclDidComplete(
+                    succeeded: status == kIOReturnSuccess && device === target,
+                    elapsed: elapsed, errorCode: status
+                )
+                owner.applyOutgoingAction(action, for: session, device: target)
             }
         }
     }
@@ -107,7 +111,13 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         var currentHIDProtocol: UInt8 = 0x01 // 0x00 = Boot, 0x01 = Report
         var lastLatencyMs: Double?
 
+        var attemptState = HIDConnectionAttemptState()
+        var attemptGeneration: UInt64 = 0
+        var aclStartedAt: Date?
+        var isResettingLink = false
         var connectionTimeout: DispatchWorkItem?
+        var channelWatchdog: DispatchWorkItem?
+        var retryWorkItem: DispatchWorkItem?
         var pendingACL: ACLRequest?
         var commandQueue: [MediaCommand] = []
         var isDrainingQueue = false
@@ -122,7 +132,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             let state: DeviceConnectionState
             if isReadyToSend {
                 state = .connected
-            } else if isConnectingOutgoing || controlChannel != nil || interruptChannel != nil {
+            } else if isConnectingOutgoing || isResettingLink || controlChannel != nil || interruptChannel != nil {
                 state = .connecting
             } else if connectionFailed {
                 state = .failed(failureReason ?? "Connection failed")
@@ -135,6 +145,27 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
                 state: state,
                 lastLatencyMs: lastLatencyMs
             )
+        }
+
+        func cancelConnectionTimers() {
+            connectionTimeout?.cancel()
+            connectionTimeout = nil
+            channelWatchdog?.cancel()
+            channelWatchdog = nil
+            retryWorkItem?.cancel()
+            retryWorkItem = nil
+        }
+
+        func detachAndCloseChannels() {
+            let channels = [interruptChannel, controlChannel].compactMap { $0 }
+            interruptChannel = nil
+            controlChannel = nil
+            isControlChannelOpen = false
+            isInterruptChannelOpen = false
+            for channel in channels {
+                _ = channel.setDelegate(nil)
+                _ = channel.close()
+            }
         }
 
         init(key: String, rawAddress: String, name: String) {
@@ -325,7 +356,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         pairingWatchDeadline = Date().addingTimeInterval(duration)
         if pairingWatchTimer == nil {
             logger.log(.hid, "Started pairing watch (\(Int(duration))s) for newly-paired devices.")
-            pairingWatchTimer = Timer.scheduledTimer(withTimeInterval: 2.0, repeats: true) { [weak self] _ in
+            pairingWatchTimer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if let deadline = self.pairingWatchDeadline, Date() > deadline {
@@ -580,7 +611,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             return
         }
         let key = PairedClassicDevice.normalizeAddress(address)
-        if let existing = sessions[key], existing.isConnectingOutgoing || existing.isReadyToSend {
+        if let existing = sessions[key], existing.isConnectingOutgoing || existing.isResettingLink || existing.isReadyToSend {
             return
         }
         if !isServicePublished { startService() }
@@ -598,24 +629,14 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         let displayName = pairedDevices.first(where: { $0.id == key })?.name ?? device.name ?? address
         let session = HIDSession(key: key, rawAddress: device.addressString ?? address, name: displayName)
         session.targetDeviceForOutgoing = device
-        session.isConnectingOutgoing = true
         sessions[key] = session
-
-        scheduleTimeout(for: session)
-        let request = ACLRequest(owner: self, sessionKey: key)
-        session.pendingACL = request
-        syncPublishedSnapshots()
-
-        logger.log(.hid, "[\(displayName)] Opening Classic ACL (\(key))")
-        let result = device.openConnection(request, withPageTimeout: 0x1000, authenticationRequired: false)
-        if result != kIOReturnSuccess {
-            failConnection(for: key, reason: "ACL request failed (\(result))")
-        }
+        let action = session.attemptState.beginOutgoing(aclAlreadyConnected: device.isConnected())
+        applyOutgoingAction(action, for: session, device: device)
     }
 
     func disconnectDevice(address: String) {
         let key = PairedClassicDevice.normalizeAddress(address)
-        teardownSession(for: key, keepFailedState: false)
+        teardownSession(for: key, keepFailedState: false, closeACLIfUnready: true)
         syncPublishedSnapshots()
     }
 
@@ -628,17 +649,138 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         syncPublishedSnapshots()
     }
 
-    private func openChannel(_ psm: BluetoothL2CAPPSM, device: IOBluetoothDevice, for session: HIDSession) {
+    private func applyOutgoingAction(
+        _ action: HIDConnectionRecoveryAction, for session: HIDSession, device: IOBluetoothDevice
+    ) {
+        switch action {
+        case .none:
+            return
+
+        case .openACL(let timeout):
+            session.cancelConnectionTimers()
+            session.isResettingLink = false
+            session.isConnectingOutgoing = true
+            let generation = session.attemptGeneration
+            let request = ACLRequest(owner: self, sessionKey: session.key, generation: generation)
+            session.pendingACL = request
+            syncPublishedSnapshots()
+            logger.log(.hid, "[\(session.name)] Opening Classic ACL (\(session.key))")
+            session.aclStartedAt = Date()
+            let work = DispatchWorkItem { [weak self, weak session] in
+                guard let self, let session, self.sessions[session.key] === session,
+                      session.attemptGeneration == generation else { return }
+                let action = session.attemptState.aclDidTimeOut(isACLConnected: device.isConnected())
+                self.applyOutgoingAction(action, for: session, device: device)
+            }
+            session.connectionTimeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout, execute: work)
+            let result = device.openConnection(request, withPageTimeout: 0x1000, authenticationRequired: false)
+            if result != kIOReturnSuccess {
+                session.pendingACL = nil
+                let failure = session.attemptState.aclDidComplete(succeeded: false, elapsed: 0, errorCode: result)
+                applyOutgoingAction(failure, for: session, device: device)
+            }
+
+        case .openControl(let watchdog):
+            openChannel(Self.control, watchdog: watchdog, device: device, for: session)
+
+        case .openInterrupt(let watchdog):
+            openChannel(Self.interrupt, watchdog: watchdog, device: device, for: session)
+
+        case .resetLinkAndRetry(let closeACL, let maxDisconnectWait, let settleDelay, let reason):
+            logger.log(.hid, "[\(session.name)] \(reason)")
+            session.attemptGeneration &+= 1
+            let generation = session.attemptGeneration
+            session.cancelConnectionTimers()
+            session.pendingACL = nil
+            session.isResettingLink = true
+            session.isConnectingOutgoing = true
+            session.detachAndCloseChannels()
+            syncPublishedSnapshots()
+
+            // closeConnection blocks until bluetoothd responds. Never wait on the main run loop.
+            session.writeQueue.async { [weak self, weak session] in
+                if closeACL { _ = device.closeConnection() }
+                DispatchQueue.main.async { [weak self, weak session] in
+                    guard let self, let session else { return }
+                    self.waitForLinkReset(
+                        session, generation: generation, device: device,
+                        deadline: .now() + maxDisconnectWait, settleDelay: settleDelay
+                    )
+                }
+            }
+
+        case .connected:
+            markReady(session)
+
+        case .fail(let reason, let closeACL):
+            failConnection(for: session.key, reason: reason, closeACLIfUnready: closeACL)
+        }
+    }
+
+    private func canRetry(_ session: HIDSession, generation: UInt64) -> Bool {
+        sessions[session.key] === session && session.attemptGeneration == generation
+            && session.isResettingLink && bluetoothPoweredOn && isServicePublished
+    }
+
+    private func waitForLinkReset(
+        _ session: HIDSession, generation: UInt64, device: IOBluetoothDevice,
+        deadline: DispatchTime, settleDelay: TimeInterval
+    ) {
+        guard canRetry(session, generation: generation) else { return }
+        if DispatchTime.now() < deadline && device.isConnected() {
+            DispatchQueue.main.asyncAfter(deadline: min(deadline, .now() + .milliseconds(150))) { [weak self, weak session] in
+                guard let self, let session else { return }
+                self.waitForLinkReset(session, generation: generation, device: device, deadline: deadline, settleDelay: settleDelay)
+            }
+            return
+        }
+
+        let retry = DispatchWorkItem { [weak self, weak session] in
+            guard let self, let session, self.canRetry(session, generation: generation) else { return }
+            let retryDevice = IOBluetoothDevice(addressString: session.rawAddress) ?? device
+            session.targetDeviceForOutgoing = retryDevice
+            let action = session.attemptState.linkResetDidFinish(aclStillConnected: retryDevice.isConnected())
+            self.applyOutgoingAction(action, for: session, device: retryDevice)
+        }
+        session.retryWorkItem = retry
+        DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: retry)
+    }
+
+    private func markReady(_ session: HIDSession) {
+        session.cancelConnectionTimers()
+        session.isConnectingOutgoing = false
+        session.isResettingLink = false
+        logger.log(.hid, "[\(session.name)] HID ready: both channels open (active sessions: \(sessions.values.filter(\.isReadyToSend).count))")
+        syncPublishedSnapshots()
+    }
+
+    private func openChannel(
+        _ psm: BluetoothL2CAPPSM, watchdog: TimeInterval, device: IOBluetoothDevice, for session: HIDSession
+    ) {
+        session.cancelConnectionTimers()
+        let generation = session.attemptGeneration
+        let work = DispatchWorkItem { [weak self, weak session] in
+            guard let self, let session, self.sessions[session.key] === session,
+                  session.attemptGeneration == generation else { return }
+            let action = session.attemptState.channelWatchdogDidFire(psm: psm, isACLConnected: device.isConnected())
+            self.applyOutgoingAction(action, for: session, device: device)
+        }
+        session.channelWatchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + watchdog, execute: work)
+
         // Opening L2CAP while the framework sees no ACL can recursively trigger
         // its synchronous baseband retry path. Never call it in that state.
         guard device.isConnected() else {
-            failConnection(for: session.key, reason: "Classic ACL unavailable before PSM \(psm)")
+            let action = session.attemptState.aclUnavailableBeforeChannel(psm: psm)
+            applyOutgoingAction(action, for: session, device: device)
             return
         }
         var channel: IOBluetoothL2CAPChannel?
         let ret = device.openL2CAPChannelAsync(&channel, withPSM: psm, delegate: self)
         guard ret == kIOReturnSuccess, let channel else {
-            failConnection(for: session.key, reason: "PSM \(psm) request failed (\(ret))")
+            let action = session.attemptState.channelDidFail(psm: psm, errorCode: ret, isACLConnected: device.isConnected())
+            applyOutgoingAction(action, for: session, device: device)
             return
         }
         attach(channel, to: session)
@@ -654,14 +796,19 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         // configured with the async open's delegate.
         let ret = channel.setDelegate(self)
         guard ret == kIOReturnSuccess else {
-            failConnection(for: session.key, reason: "PSM \(channel.psm) delegate failed (\(ret))")
+            if let target = session.targetDeviceForOutgoing {
+                let action = session.attemptState.channelDidFail(psm: channel.psm, errorCode: ret, isACLConnected: target.isConnected())
+                applyOutgoingAction(action, for: session, device: target)
+            } else {
+                failConnection(for: session.key, reason: "PSM \(channel.psm) delegate failed (\(ret))")
+            }
             return
         }
         logger.log(.hid, "[\(session.name)] Attached PSM \(channel.psm) incoming=\(channel.isIncoming())")
         syncPublishedSnapshots()
     }
 
-    private func scheduleTimeout(for session: HIDSession) {
+    private func scheduleIncomingTimeout(for session: HIDSession) {
         session.connectionTimeout?.cancel()
         let key = session.key
         let timeout = DispatchWorkItem { [weak self] in
@@ -671,30 +818,31 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: timeout)
     }
 
-    private func failConnection(for key: String, reason: String) {
+    private func failConnection(for key: String, reason: String, closeACLIfUnready: Bool = false) {
         let name = sessions[key]?.name ?? key
         logger.log(.hid, "[\(name)] \(reason)")
-        teardownSession(for: key, keepFailedState: true, failureReason: reason)
+        teardownSession(for: key, keepFailedState: true, failureReason: reason, closeACLIfUnready: closeACLIfUnready)
         syncPublishedSnapshots()
     }
 
-    private func teardownSession(for key: String, keepFailedState: Bool, failureReason: String? = nil) {
+    private func teardownSession(
+        for key: String, keepFailedState: Bool, failureReason: String? = nil, closeACLIfUnready: Bool = false
+    ) {
         guard let session = sessions[key] else { return }
-        session.connectionTimeout?.cancel()
-        session.connectionTimeout = nil
+        let outgoingDevice = closeACLIfUnready && !session.isReadyToSend ? session.targetDeviceForOutgoing : nil
+        session.cancelConnectionTimers()
+        session.attemptGeneration &+= 1
+        session.isResettingLink = false
+        session.aclStartedAt = nil
+        session.attemptState = HIDConnectionAttemptState()
         session.pendingACL = nil
         session.pulseWorkItem?.cancel()
         session.pulseWorkItem = nil
         session.commandQueue.removeAll()
         session.isDrainingQueue = false
 
-        let channels = [session.interruptChannel, session.controlChannel].compactMap { $0 }
-        session.interruptChannel = nil
-        session.controlChannel = nil
         session.targetDeviceForOutgoing = nil
         session.isConnectingOutgoing = false
-        session.isControlChannelOpen = false
-        session.isInterruptChannelOpen = false
         session.currentHIDProtocol = 1
         session.lastLatencyMs = nil
 
@@ -707,9 +855,9 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             sessions.removeValue(forKey: key)
         }
 
-        for channel in channels {
-            _ = channel.setDelegate(nil)
-            _ = channel.close()
+        session.detachAndCloseChannels()
+        if let outgoingDevice, outgoingDevice.isConnected() {
+            session.writeQueue.async { _ = outgoingDevice.closeConnection() }
         }
     }
 
@@ -895,7 +1043,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
             let session: HIDSession
             if let existing = self.sessions[key] {
-                guard existing.targetDeviceForOutgoing == nil,
+                guard !existing.isResettingLink, existing.targetDeviceForOutgoing == nil,
                       (control ? existing.controlChannel : existing.interruptChannel) == nil else { return }
                 existing.connectionFailed = false
                 existing.failureReason = nil
@@ -909,7 +1057,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
                 }
             }
 
-            self.scheduleTimeout(for: session)
+            self.scheduleIncomingTimeout(for: session)
             self.attach(channel, to: session)
         }
     }
@@ -990,28 +1138,39 @@ extension ClassicHIDTransport: IOBluetoothL2CAPChannelDelegate {
         DispatchQueue.main.async { [weak self] in
             guard let self, let session = self.session(for: channel) else { return }
             guard error == kIOReturnSuccess, let device = channel.device else {
-                self.failConnection(for: session.key, reason: "PSM \(channel.psm) open failed (\(error))")
+                if let target = session.targetDeviceForOutgoing {
+                    let action = session.attemptState.channelDidFail(
+                        psm: channel.psm, errorCode: error, isACLConnected: target.isConnected()
+                    )
+                    self.applyOutgoingAction(action, for: session, device: target)
+                } else {
+                    self.failConnection(for: session.key, reason: "PSM \(channel.psm) open failed (\(error))")
+                }
                 return
             }
             if let liveName = PairedClassicDevice.classicDisplayName(device.name, address: session.key) {
                 session.name = liveName
             }
             self.logger.log(.hid, "[\(session.name)] Open PSM \(channel.psm) MTU=\(channel.outgoingMTU)")
-            if channel === session.controlChannel {
-                session.isControlChannelOpen = true
-                if let target = session.targetDeviceForOutgoing, session.interruptChannel == nil {
-                    self.openChannel(Self.interrupt, device: target, for: session)
-                }
-            } else {
-                session.isInterruptChannelOpen = true
+            let isControl = channel === session.controlChannel
+            if let target = session.targetDeviceForOutgoing {
+                let action = isControl
+                    ? session.attemptState.controlChannelDidOpen()
+                    : session.attemptState.interruptChannelDidOpen()
+                guard action != .none else { return }
+                if isControl { session.isControlChannelOpen = true }
+                else { session.isInterruptChannelOpen = true }
+                self.applyOutgoingAction(action, for: session, device: target)
+                return
             }
+
+            if isControl { session.isControlChannelOpen = true }
+            else { session.isInterruptChannelOpen = true }
             if session.isReadyToSend {
-                session.connectionTimeout?.cancel()
-                session.connectionTimeout = nil
-                session.isConnectingOutgoing = false
-                self.logger.log(.hid, "[\(session.name)] HID ready: both channels open (active sessions: \(self.sessions.values.filter(\.isReadyToSend).count))")
+                self.markReady(session)
+            } else {
+                self.syncPublishedSnapshots()
             }
-            self.syncPublishedSnapshots()
         }
     }
 
