@@ -4,6 +4,7 @@ import AppKit
 
 @MainActor
 final class ClassicHIDTransport: NSObject, ObservableObject {
+    @Published private(set) var requiresAppRestart = false
     @Published private(set) var isServicePublished = false
     @Published private(set) var serviceHandle: UInt32 = 0
     @Published private(set) var publishedPSM: UInt16 = 0
@@ -106,8 +107,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         var isControlChannelOpen = false
         var isInterruptChannelOpen = false
         var isConnectingOutgoing = false
-        var connectionFailed = false
-        var failureReason: String?
+        var failure: DeviceConnectionState?
         var currentHIDProtocol: UInt8 = 0x01 // 0x00 = Boot, 0x01 = Report
         var lastLatencyMs: Double?
 
@@ -134,10 +134,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
                 state = .connected
             } else if isConnectingOutgoing || isResettingLink || controlChannel != nil || interruptChannel != nil {
                 state = .connecting
-            } else if connectionFailed {
-                state = .failed(failureReason ?? "Connection failed")
             } else {
-                state = .disconnected
+                state = failure ?? .disconnected
             }
             return DeviceSessionSnapshot(
                 address: key,
@@ -177,6 +175,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     }
 
     private let logger: LogStore
+    private let sanitizer: any ClassicBluetoothSanitizing
+    private var delayedBLECleanup: DispatchWorkItem?
     private var lifecycle = HIDServiceLifecycleState()
     private var sdpRecord: IOBluetoothSDPServiceRecord?
     private var incomingControlNotification: IOBluetoothUserNotification?
@@ -200,7 +200,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     /// Concurrent multi-device Classic HID sessions keyed by normalized Bluetooth address.
     private var sessions: [String: HIDSession] = [:]
 
-    init(logger: LogStore) {
+    init(logger: LogStore, sanitizer: any ClassicBluetoothSanitizing = LiveClassicBluetoothSanitizer()) {
+        self.sanitizer = sanitizer
         self.logger = logger
         super.init()
         installSystemLifecycleObservers()
@@ -285,6 +286,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     }
 
     private func applyLifecycleAction(_ action: HIDServiceLifecycleAction) {
+        updateRestartRequirement()
         switch action {
         case .none:
             break
@@ -387,6 +389,12 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
     func refreshPairedDevices(logResult: Bool = false, force: Bool = false) {
         refreshHostInfo()
+        if logResult && force {
+            sanitizer.disableCoordinatorBLEConnectionEvents(completion: nil)
+            let failed = sessionSnapshots.values.filter { $0.state.isFailed }
+            for snapshot in failed { sessions.removeValue(forKey: snapshot.address) }
+            if !failed.isEmpty { syncPublishedSnapshots() }
+        }
         if isRefreshingDevices {
             if force {
                 pendingForcedRefresh = true
@@ -490,6 +498,14 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             logger.log(.hid, "Republishing HID SDP service (\(reason))…")
         }
 
+        // CoreBluetooth may power on slightly later than the host controller.
+        sanitizer.disableCoordinatorBLEConnectionEvents(completion: nil)
+        let cleanup = DispatchWorkItem { [weak self] in
+            self?.sanitizer.disableCoordinatorBLEConnectionEvents(completion: nil)
+        }
+        delayedBLECleanup = cleanup
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: cleanup)
+
         // 1. Apply Class of Device (periodic refresh required because macOS caps duration at 30–120s)
         applyClassOfDevice(profileMode.classOfDevice)
         codRefreshTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { [weak self] _ in
@@ -587,6 +603,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     }
 
     private func cleanupNotificationsAndTimers() {
+        delayedBLECleanup?.cancel()
+        delayedBLECleanup = nil
         codRefreshTimer?.invalidate()
         codRefreshTimer = nil
         incomingControlNotification?.unregister()
@@ -624,26 +642,45 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         }
 
         // Clean up only this device's prior state; keep all other devices connected!
-        teardownSession(for: key, keepFailedState: false)
+        teardownSession(for: key)
 
         let displayName = pairedDevices.first(where: { $0.id == key })?.name ?? device.name ?? address
         let session = HIDSession(key: key, rawAddress: device.addressString ?? address, name: displayName)
         session.targetDeviceForOutgoing = device
+        session.isConnectingOutgoing = true
         sessions[key] = session
-        let action = session.attemptState.beginOutgoing(aclAlreadyConnected: device.isConnected())
-        applyOutgoingAction(action, for: session, device: device)
+        syncPublishedSnapshots()
+        prepare(device, for: session) { report in
+            if report.clearedStalePeripheral {
+                self.logger.log(.hid, "[\(session.name)] Cleared stale BLE peripheral reference on Classic device (peerState=\(report.classicPeerState ?? -1))")
+            }
+            let action = session.attemptState.beginOutgoing(aclAlreadyConnected: device.isConnected())
+            self.applyOutgoingAction(action, for: session, device: device)
+        }
+    }
+
+    private func prepare(
+        _ device: IOBluetoothDevice, for session: HIDSession,
+        then proceed: @escaping @MainActor (ClassicDeviceDetoxReport) -> Void
+    ) {
+        let generation = session.attemptGeneration
+        sanitizer.prepareClassicDevice(device) { report in
+            guard self.sessions[session.key] === session, session.attemptGeneration == generation,
+                  self.bluetoothPoweredOn, self.isServicePublished else { return }
+            proceed(report)
+        }
     }
 
     func disconnectDevice(address: String) {
         let key = PairedClassicDevice.normalizeAddress(address)
-        teardownSession(for: key, keepFailedState: false, closeACLIfUnready: true)
+        teardownSession(for: key, closeACLIfUnready: true)
         syncPublishedSnapshots()
     }
 
     func disconnectAll() {
         let keys = Array(sessions.keys)
         for key in keys {
-            teardownSession(for: key, keepFailedState: false)
+            teardownSession(for: key)
         }
         lastLatencyMs = nil
         syncPublishedSnapshots()
@@ -698,23 +735,29 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             session.detachAndCloseChannels()
             syncPublishedSnapshots()
 
-            // closeConnection blocks until bluetoothd responds. Never wait on the main run loop.
-            session.writeQueue.async { [weak self, weak session] in
-                if closeACL { _ = device.closeConnection() }
-                DispatchQueue.main.async { [weak self, weak session] in
-                    guard let self, let session else { return }
-                    self.waitForLinkReset(
-                        session, generation: generation, device: device,
-                        deadline: .now() + maxDisconnectWait, settleDelay: settleDelay
-                    )
+            let resume = { @MainActor [weak self, weak session] in
+                guard let self, let session else { return }
+                self.waitForLinkReset(
+                    session, generation: generation, device: device,
+                    deadline: .now() + maxDisconnectWait, settleDelay: settleDelay
+                )
+            }
+            if closeACL {
+                prepare(device, for: session) { report in
+                    session.writeQueue.async {
+                        if !report.stillHasPeripheral { _ = device.closeConnection() }
+                        DispatchQueue.main.async { resume() }
+                    }
                 }
+            } else {
+                resume()
             }
 
         case .connected:
             markReady(session)
 
-        case .fail(let reason, let closeACL):
-            failConnection(for: session.key, reason: reason, closeACLIfUnready: closeACL)
+        case .fail(let reason, let closeACL, let requiresAppRestart):
+            failConnection(for: session.key, reason: reason, closeACLIfUnready: closeACL, requiresAppRestart: requiresAppRestart)
         }
     }
 
@@ -740,8 +783,10 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             guard let self, let session, self.canRetry(session, generation: generation) else { return }
             let retryDevice = IOBluetoothDevice(addressString: session.rawAddress) ?? device
             session.targetDeviceForOutgoing = retryDevice
-            let action = session.attemptState.linkResetDidFinish(aclStillConnected: retryDevice.isConnected())
-            self.applyOutgoingAction(action, for: session, device: retryDevice)
+            self.prepare(retryDevice, for: session) { _ in
+                let action = session.attemptState.linkResetDidFinish(aclStillConnected: retryDevice.isConnected())
+                self.applyOutgoingAction(action, for: session, device: retryDevice)
+            }
         }
         session.retryWorkItem = retry
         DispatchQueue.main.asyncAfter(deadline: .now() + settleDelay, execute: retry)
@@ -769,21 +814,30 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         session.channelWatchdog = work
         DispatchQueue.main.asyncAfter(deadline: .now() + watchdog, execute: work)
 
-        // Opening L2CAP while the framework sees no ACL can recursively trigger
-        // its synchronous baseband retry path. Never call it in that state.
-        guard device.isConnected() else {
-            let action = session.attemptState.aclUnavailableBeforeChannel(psm: psm)
-            applyOutgoingAction(action, for: session, device: device)
-            return
+        prepare(device, for: session) { report in
+            if report.clearedStalePeripheral {
+                self.logger.log(.hid, "[\(session.name)] Cleared stale BLE peripheral reference before PSM \(psm) (peerState=\(report.classicPeerState ?? -1))")
+            }
+            // Never enter Apple's synchronous baseband retry path without a visible ACL.
+            guard device.isConnected() else {
+                let diag = self.sanitizer.inspectClassicDevice(device)
+                self.logger.log(.hid, "[\(session.name)] Classic ACL check failed before PSM \(psm) (peerState=\(diag.classicPeerState ?? -1), hasPeripheral=\(diag.hasPeripheral))")
+                let action = session.attemptState.aclUnavailableBeforeChannel(
+                    psm: psm, aclLikelyLive: psm == Self.control || diag.classicPeerState == 2,
+                    stillPoisonedAfterDetox: report.stillHasPeripheral || diag.hasPeripheral || diag.classicPeerState == 2
+                )
+                self.applyOutgoingAction(action, for: session, device: device)
+                return
+            }
+            var channel: IOBluetoothL2CAPChannel?
+            let ret = device.openL2CAPChannelAsync(&channel, withPSM: psm, delegate: self)
+            guard ret == kIOReturnSuccess, let channel else {
+                let action = session.attemptState.channelDidFail(psm: psm, errorCode: ret, isACLConnected: device.isConnected())
+                self.applyOutgoingAction(action, for: session, device: device)
+                return
+            }
+            self.attach(channel, to: session)
         }
-        var channel: IOBluetoothL2CAPChannel?
-        let ret = device.openL2CAPChannelAsync(&channel, withPSM: psm, delegate: self)
-        guard ret == kIOReturnSuccess, let channel else {
-            let action = session.attemptState.channelDidFail(psm: psm, errorCode: ret, isACLConnected: device.isConnected())
-            applyOutgoingAction(action, for: session, device: device)
-            return
-        }
-        attach(channel, to: session)
     }
 
     private func attach(_ channel: IOBluetoothL2CAPChannel, to session: HIDSession) {
@@ -818,15 +872,17 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 16, execute: timeout)
     }
 
-    private func failConnection(for key: String, reason: String, closeACLIfUnready: Bool = false) {
+    private func failConnection(
+        for key: String, reason: String, closeACLIfUnready: Bool = false, requiresAppRestart: Bool = false
+    ) {
         let name = sessions[key]?.name ?? key
         logger.log(.hid, "[\(name)] \(reason)")
-        teardownSession(for: key, keepFailedState: true, failureReason: reason, closeACLIfUnready: closeACLIfUnready)
+        teardownSession(for: key, failure: .failed(reason, requiresAppRestart: requiresAppRestart), closeACLIfUnready: closeACLIfUnready)
         syncPublishedSnapshots()
     }
 
     private func teardownSession(
-        for key: String, keepFailedState: Bool, failureReason: String? = nil, closeACLIfUnready: Bool = false
+        for key: String, failure: DeviceConnectionState? = nil, closeACLIfUnready: Bool = false
     ) {
         guard let session = sessions[key] else { return }
         let outgoingDevice = closeACLIfUnready && !session.isReadyToSend ? session.targetDeviceForOutgoing : nil
@@ -846,23 +902,26 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         session.currentHIDProtocol = 1
         session.lastLatencyMs = nil
 
-        if keepFailedState {
-            session.connectionFailed = true
-            session.failureReason = failureReason
-        } else {
-            session.connectionFailed = false
-            session.failureReason = nil
-            sessions.removeValue(forKey: key)
-        }
-
+        session.failure = failure
+        if failure == nil { sessions.removeValue(forKey: key) }
         session.detachAndCloseChannels()
-        if let outgoingDevice, outgoingDevice.isConnected() {
-            session.writeQueue.async { _ = outgoingDevice.closeConnection() }
+        if let outgoingDevice {
+            sanitizer.prepareClassicDevice(outgoingDevice) { [weak self] report in
+                // A new connection may already own this shared device.
+                guard !report.stillHasPeripheral else { return }
+                if let current = self?.sessions[key], current.failure == nil { return }
+                session.writeQueue.async { _ = outgoingDevice.closeConnection() }
+            }
         }
     }
 
     private func session(for channel: IOBluetoothL2CAPChannel) -> HIDSession? {
         sessions.values.first { $0.controlChannel === channel || $0.interruptChannel === channel }
+    }
+
+    private func updateRestartRequirement() {
+        let required = lifecycle.publishRetriesExhausted || sessionSnapshots.values.contains { $0.state.requiresAppRestart }
+        if requiresAppRestart != required { requiresAppRestart = required }
     }
 
     private func syncPublishedSnapshots() {
@@ -871,6 +930,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             snaps[key] = session.snapshot
         }
         sessionSnapshots = snaps
+        updateRestartRequirement()
 
         connectedDevices = sessions.values
             .filter { $0.isReadyToSend }
@@ -1045,8 +1105,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             if let existing = self.sessions[key] {
                 guard !existing.isResettingLink, existing.targetDeviceForOutgoing == nil,
                       (control ? existing.controlChannel : existing.interruptChannel) == nil else { return }
-                existing.connectionFailed = false
-                existing.failureReason = nil
+                existing.failure = nil
                 session = existing
             } else {
                 let displayName = known?.name ?? device.name ?? rawAddress
@@ -1181,7 +1240,7 @@ extension ClassicHIDTransport: IOBluetoothL2CAPChannelDelegate {
             if channel === session.controlChannel { session.controlChannel = nil }
             else { session.interruptChannel = nil }
             self.logger.log(.hid, "[\(session.name)] Closed PSM \(channel.psm)")
-            self.teardownSession(for: session.key, keepFailedState: false)
+            self.teardownSession(for: session.key)
             self.syncPublishedSnapshots()
         }
     }

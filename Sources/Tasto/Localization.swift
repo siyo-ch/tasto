@@ -107,6 +107,8 @@ struct L10n: Sendable {
                 : t("在线 · 点击设为目标", "Online · Click to control")
         case .connecting:
             return t("正在建立连接…", "Connecting…")
+        case .failed(_, requiresAppRestart: true):
+            return t("蓝牙状态异常 · 请重启 Tasto", "Bluetooth stuck · Restart Tasto")
         case .failed:
             return t("连接失败 · 请检查蓝牙后重试", "Failed · Check Bluetooth & retry")
         case .disconnected:
@@ -148,6 +150,8 @@ struct L10n: Sendable {
     }
     var pairingGuideOpenSettings: String { t("打开 Mac 蓝牙设置", "Open Bluetooth Settings") }
     var pairingGuideRefresh: String { t("刷新列表", "Refresh") }
+    var restartRequiredHint: String { t("蓝牙连接状态异常，请重启 Tasto 恢复", "Bluetooth session stuck · Restart Tasto") }
+    var restartRequiredAction: String { t("立即重启", "Restart") }
     var pairingFailedHint: String { t("连不上？可能需要重新配对", "Can’t connect? May need re-pairing") }
     var pairingFailedAction: String { t("查看指引", "Guide") }
     var pairingDefaultHostName: String { t("这台 Mac", "this Mac") }

@@ -406,7 +406,32 @@ final class TastoCoordinator: ObservableObject {
         }
     }
 
+    private var hasShutDown = false
+
+    func relaunchApp() {
+        guard !hasShutDown else { return }
+        logger.log(.system, "User initiated Tasto restart to reset Bluetooth session.")
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.activates = true
+        shutdown()
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
+            Task { @MainActor in
+                if let error {
+                    self.logger.log(.system, "Restart failed: \(error.localizedDescription)")
+                    self.hasShutDown = false
+                    self.hid.startService()
+                    self.hotkeys.refreshStatus()
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+    }
+
     func shutdown() {
+        guard !hasShutDown else { return }
+        hasShutDown = true
         hud.dismissImmediately()
         hotkeys.stop()
         hid.stopService()

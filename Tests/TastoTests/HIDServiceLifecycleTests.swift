@@ -186,7 +186,40 @@ final class HIDServiceLifecycleTests: XCTestCase {
             state.didPublish(succeeded: false),
             .schedulePublish(delay: 1.5, reason: "Retry HID SDP publish (2/2)")
         )
+        XCTAssertFalse(state.publishRetriesExhausted)
         XCTAssertEqual(state.didPublish(succeeded: false), .none)
+        XCTAssertTrue(state.publishRetriesExhausted)
+        // A device refresh polls power too. It must not restart exhausted SDP retries.
+        XCTAssertEqual(state.bluetoothPowerDidChange(isOn: true), .none)
+        XCTAssertTrue(state.publishRetriesExhausted)
+    }
+
+    func testExhaustionClearsOnRestartSuccessPowerOffSleepAndWake() {
+        var exhausted = HIDServiceLifecycleState(maxPublishRetries: 0)
+        _ = exhausted.requestStart(bluetoothPoweredOn: true)
+        _ = exhausted.didPublish(succeeded: false)
+        XCTAssertTrue(exhausted.publishRetriesExhausted)
+
+        var state = exhausted
+        _ = state.requestStart(bluetoothPoweredOn: true)
+        XCTAssertFalse(state.publishRetriesExhausted)
+        state = exhausted
+        _ = state.didPublish(succeeded: true)
+        XCTAssertFalse(state.publishRetriesExhausted)
+        state = exhausted
+        _ = state.systemDidWake(bluetoothPoweredOn: true)
+        XCTAssertFalse(state.publishRetriesExhausted)
+
+        let pauseActions: [(inout HIDServiceLifecycleState) -> HIDServiceLifecycleAction] = [
+            { $0.requestStop() }, { $0.bluetoothPowerDidChange(isOn: false) }, { $0.systemWillSleep() }
+        ]
+        for pause in pauseActions {
+            state = exhausted
+            _ = pause(&state)
+            XCTAssertFalse(state.publishRetriesExhausted)
+            XCTAssertEqual(state.didPublish(succeeded: false), .none)
+            XCTAssertFalse(state.publishRetriesExhausted)
+        }
     }
 
     func testExplicitStopPreventsAutoRepublishOnPowerOnOrWake() {

@@ -110,6 +110,57 @@ final class HIDConnectionRecoveryTests: XCTestCase {
         assertFreshRetrySucceeds(&state, after: 1)
     }
 
+    func testStalePeripheralAfterCleanupRequestsRestartWithoutRetry() {
+        for psm: UInt16 in [17, 19] {
+            var state = HIDConnectionAttemptState()
+            _ = state.beginOutgoing(aclAlreadyConnected: false)
+            _ = state.aclDidComplete(succeeded: true, elapsed: 1, errorCode: 0)
+            if psm == 19 { _ = state.controlChannelDidOpen() }
+            let reason = "Classic ACL unavailable before PSM \(psm)"
+            XCTAssertEqual(
+                state.aclUnavailableBeforeChannel(psm: psm, aclLikelyLive: psm == 17, stillPoisonedAfterDetox: true),
+                .fail(reason: reason, closeACL: psm == 17, requiresAppRestart: true)
+            )
+            XCTAssertEqual(state.phase, .failed(reason))
+            XCTAssertEqual(state.recoveryAttempt, 0)
+            XCTAssertEqual(state.channelWatchdogDidFire(psm: psm, isACLConnected: true), .none)
+        }
+    }
+
+    func testControlACLContradictionClosesLiveLinkFromFirstRetryAndEventuallyRequestsRestart() {
+        var state = HIDConnectionAttemptState()
+        let reason = "Classic ACL unavailable before PSM 17"
+        _ = state.beginOutgoing(aclAlreadyConnected: false)
+        for attempt in 1...2 {
+            _ = state.aclDidComplete(succeeded: true, elapsed: 1, errorCode: 0)
+            XCTAssertEqual(state.aclUnavailableBeforeChannel(psm: 19, stillPoisonedAfterDetox: true), .none)
+            XCTAssertEqual(state.aclUnavailableBeforeChannel(psm: 17, aclLikelyLive: true),
+                           expectedReset(reason, attempt: attempt))
+            _ = state.linkResetDidFinish(aclStillConnected: false)
+        }
+        _ = state.aclDidComplete(succeeded: true, elapsed: 1, errorCode: 0)
+        XCTAssertEqual(state.aclUnavailableBeforeChannel(psm: 17, aclLikelyLive: true),
+                       .fail(reason: reason, closeACL: true, requiresAppRestart: true))
+    }
+
+    func testRestartReminderAndOrdinaryFailureAreDistinctInBothLanguages() {
+        let stuck = DeviceConnectionState.failed("ACL", requiresAppRestart: true)
+        XCTAssertTrue(stuck.isFailed)
+        XCTAssertTrue(stuck.requiresAppRestart)
+        for state: DeviceConnectionState in [.failed("other"), .connected, .connecting, .disconnected] {
+            XCTAssertFalse(state.requiresAppRestart)
+        }
+        let zh = L10n(language: .chinese)
+        let en = L10n(language: .english)
+        XCTAssertEqual(zh.restartRequiredHint, "蓝牙连接状态异常，请重启 Tasto 恢复")
+        XCTAssertEqual(en.restartRequiredHint, "Bluetooth session stuck · Restart Tasto")
+        XCTAssertEqual(zh.restartRequiredAction, "立即重启")
+        XCTAssertEqual(en.restartRequiredAction, "Restart")
+        XCTAssertEqual(zh.deviceSubtitle(state: stuck, latencyMs: nil, isTargeted: false), "蓝牙状态异常 · 请重启 Tasto")
+        XCTAssertEqual(en.deviceSubtitle(state: stuck, latencyMs: nil, isTargeted: false), "Bluetooth stuck · Restart Tasto")
+        XCTAssertEqual(en.deviceSubtitle(state: .failed("other"), latencyMs: nil, isTargeted: false), "Failed · Check Bluetooth & retry")
+    }
+
     func testExplicitControlErrorOnLiveFreshACLCanRetryButHasABound() {
         var state = HIDConnectionAttemptState()
         _ = state.beginOutgoing(aclAlreadyConnected: false)

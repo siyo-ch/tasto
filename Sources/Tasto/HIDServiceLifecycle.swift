@@ -16,6 +16,7 @@ struct HIDServiceLifecycleState {
     private(set) var isPublishScheduled = false
     private(set) var isBluetoothPoweredOn = false
     private(set) var isSystemSleeping = false
+    private(set) var publishRetriesExhausted = false
     private(set) var publishRetryCount = 0
     private(set) var needsPeerHydrationAfterReset = false
     private(set) var hasCompletedInitialDiscovery = false
@@ -43,6 +44,7 @@ struct HIDServiceLifecycleState {
             // Switching profiles tears down the retained Classic peers before republishing.
             needsPeerHydrationAfterReset = true
         }
+        publishRetriesExhausted = false
         desiredActive = true
         isBluetoothPoweredOn = bluetoothPoweredOn
         publishRetryCount = 0
@@ -55,6 +57,7 @@ struct HIDServiceLifecycleState {
     }
 
     mutating func requestStop() -> HIDServiceLifecycleAction {
+        publishRetriesExhausted = false
         desiredActive = false
         publishRetryCount = 0
         isPublishScheduled = false
@@ -74,13 +77,16 @@ struct HIDServiceLifecycleState {
     mutating func didPublish(succeeded: Bool) -> HIDServiceLifecycleAction {
         isPublishScheduled = false
         if succeeded {
+            publishRetriesExhausted = false
             isPublished = true
             publishRetryCount = 0
             return .refreshPairedDevices
         }
 
         isPublished = false
-        guard desiredActive, isBluetoothPoweredOn, !isSystemSleeping, publishRetryCount < maxPublishRetries else {
+        guard desiredActive, isBluetoothPoweredOn, !isSystemSleeping else { return .none }
+        guard publishRetryCount < maxPublishRetries else {
+            publishRetriesExhausted = true
             return .none
         }
         publishRetryCount += 1
@@ -96,6 +102,7 @@ struct HIDServiceLifecycleState {
         isBluetoothPoweredOn = isOn
 
         if !isOn {
+            publishRetriesExhausted = false
             let shouldTeardown = isPublished || wasOn || isPublishScheduled
             isPublished = false
             isPublishScheduled = false
@@ -107,7 +114,7 @@ struct HIDServiceLifecycleState {
         guard desiredActive, !isSystemSleeping else {
             return .none
         }
-        if (!wasOn || !isPublished), !isPublishScheduled {
+        if (!wasOn || !isPublished), !isPublishScheduled, !publishRetriesExhausted {
             publishRetryCount = 0
             isPublishScheduled = true
             return .schedulePublish(delay: powerOnRestartDelay, reason: "Bluetooth powered ON")
@@ -116,6 +123,7 @@ struct HIDServiceLifecycleState {
     }
 
     mutating func systemWillSleep() -> HIDServiceLifecycleAction {
+        publishRetriesExhausted = false
         isSystemSleeping = true
         isPublishScheduled = false
         publishRetryCount = 0
@@ -129,6 +137,7 @@ struct HIDServiceLifecycleState {
     }
 
     mutating func systemDidWake(bluetoothPoweredOn: Bool) -> HIDServiceLifecycleAction {
+        publishRetriesExhausted = false
         isSystemSleeping = false
         isBluetoothPoweredOn = bluetoothPoweredOn
 

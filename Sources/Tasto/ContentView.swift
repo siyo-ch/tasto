@@ -94,6 +94,8 @@ struct RemoteDeckView: View {
     @Environment(\.openWindow) private var openWindow
 
     @State private var showPairingGuide = false
+    @State private var guideRefreshStarted: Date?
+    @State private var guideRefreshed = false
     @State private var highlightedCommand: MediaCommand?
     @State private var highlightResetTask: Task<Void, Never>?
 
@@ -164,6 +166,16 @@ struct RemoteDeckView: View {
             hotkeys.refreshStatus()
             hid.refreshPairedDevices()
             launchAtLogin.refresh()
+        }
+        .onReceive(hid.$isRefreshingDevices) { refreshing in
+            guard !refreshing, let started = guideRefreshStarted else { return }
+            guideRefreshStarted = nil
+            guideRefreshed = (hid.lastRefreshDate ?? .distantPast) >= started
+        }
+        .task(id: guideRefreshed) {
+            guard guideRefreshed else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled { guideRefreshed = false }
         }
         .onChange(of: coordinator.lastFeedback?.id) { _, _ in
             guard let feedback = coordinator.lastFeedback else { return }
@@ -338,19 +350,10 @@ struct RemoteDeckView: View {
             .padding(.top, 10)
             .padding(.bottom, 4)
 
-            if devices.isEmpty {
-                VStack(spacing: 8) {
+            VStack(spacing: 8) {
+                if devices.isEmpty {
                     emptyDeviceRow(palette: palette, l10n: l10n)
-                    if hid.hasCheckedBluetooth && hid.bluetoothPoweredOn {
-                        pairingGuideCard(palette: palette, l10n: l10n, dismissible: false)
-                    }
-                }
-                .padding(.horizontal, TastoLayout.trayPadding)
-                .padding(.bottom, TastoLayout.trayPadding)
-            } else {
-                let hasFailed = devices.contains { hid.state(for: $0.id).isFailed }
-
-                VStack(spacing: 8) {
+                } else {
                     TastoGlassGroup(spacing: 6) {
                         VStack(spacing: 0) {
                             ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
@@ -391,16 +394,22 @@ struct RemoteDeckView: View {
                             }
                         }
                     }
-
-                    if showPairingGuide || (!coordinator.hasCompletedOnboarding && !hid.isReadyToSend) {
-                        pairingGuideCard(palette: palette, l10n: l10n, dismissible: true)
-                    } else if hasFailed {
-                        failedPairingHintRow(palette: palette, l10n: l10n)
-                    }
                 }
-                .padding(.horizontal, TastoLayout.trayPadding)
-                .padding(.bottom, TastoLayout.trayPadding)
+
+                if hid.requiresAppRestart {
+                    restartRequiredHintRow(palette: palette, l10n: l10n)
+                }
+                let showGuide = devices.isEmpty
+                    ? hid.hasCheckedBluetooth && hid.bluetoothPoweredOn
+                    : showPairingGuide || (!coordinator.hasCompletedOnboarding && !hid.isReadyToSend)
+                if showGuide {
+                    pairingGuideCard(palette: palette, l10n: l10n, dismissible: !devices.isEmpty)
+                } else if !hid.requiresAppRestart && devices.contains(where: { hid.state(for: $0.id).isFailed }) {
+                    failedPairingHintRow(palette: palette, l10n: l10n)
+                }
             }
+            .padding(.horizontal, TastoLayout.trayPadding)
+            .padding(.bottom, TastoLayout.trayPadding)
         }
         .background(shape.fill(palette.sectionFill))
         .clipShape(shape)
@@ -632,23 +641,26 @@ struct RemoteDeckView: View {
 
                     Button {
                         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
+                        guideRefreshed = false
+                        guideRefreshStarted = Date()
                         hid.refreshPairedDevices(logResult: true, force: true)
                     } label: {
+                        let confirmed = guideRefreshed && !hid.isRefreshingDevices
                         HStack(spacing: 4) {
-                            Image(systemName: "arrow.clockwise")
+                            Image(systemName: confirmed ? "checkmark" : "arrow.clockwise")
                                 .font(.system(size: 10, weight: .semibold))
-                                .rotationEffect(.degrees(hid.isRefreshingDevices ? 360 : 0))
+                                .rotationEffect(.degrees(hid.isRefreshingDevices && !reduceMotion ? 360 : 0))
                                 .animation(
                                     hid.isRefreshingDevices && !reduceMotion
                                         ? .linear(duration: 0.7).repeatForever(autoreverses: false)
-                                        : .default,
+                                        : nil,
                                     value: hid.isRefreshingDevices
                                 )
-                            Text(l10n.pairingGuideRefresh)
+                            Text(confirmed ? l10n.chipRefreshed : l10n.pairingGuideRefresh)
                                 .font(.system(size: 10.5, weight: .medium))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(palette.textPrimary)
+                        .foregroundStyle(confirmed ? palette.accent : palette.textPrimary)
                         .padding(.horizontal, 11)
                         .frame(height: 26)
                         .contentShape(Capsule(style: .continuous))
@@ -686,7 +698,15 @@ struct RemoteDeckView: View {
         }
     }
 
+    private func restartRequiredHintRow(palette: TastoPalette, l10n: L10n) -> some View {
+        hintRow(l10n.restartRequiredHint, button: l10n.restartRequiredAction, palette: palette, action: coordinator.relaunchApp)
+    }
+
     private func failedPairingHintRow(palette: TastoPalette, l10n: L10n) -> some View {
+        hintRow(l10n.pairingFailedHint, button: l10n.pairingFailedAction, palette: palette) { showPairingGuide = true }
+    }
+
+    private func hintRow(_ hint: String, button: String, palette: TastoPalette, action: @escaping () -> Void) -> some View {
         let innerShape = RoundedRectangle(cornerRadius: TastoLayout.nestedRadius, style: .continuous)
 
         return HStack(spacing: 8) {
@@ -694,17 +714,15 @@ struct RemoteDeckView: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .foregroundStyle(palette.caution)
 
-            Text(l10n.pairingFailedHint)
+            Text(hint)
                 .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(palette.textSecondary)
                 .lineLimit(1)
-                .truncationMode(.tail)
+                .minimumScaleFactor(0.85)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            Button {
-                showPairingGuide = true
-            } label: {
-                Text(l10n.pairingFailedAction)
+            Button(action: action) {
+                Text(button)
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)

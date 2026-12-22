@@ -12,7 +12,7 @@ enum HIDConnectionRecoveryAction: Equatable {
     case openInterrupt(watchdog: TimeInterval)
     case resetLinkAndRetry(closeACL: Bool, maxDisconnectWait: TimeInterval, settleDelay: TimeInterval, reason: String)
     case connected
-    case fail(reason: String, closeACL: Bool)
+    case fail(reason: String, closeACL: Bool, requiresAppRestart: Bool = false)
 }
 
 /// One outgoing HID connection, including a bounded number of Classic link resets.
@@ -82,13 +82,16 @@ struct HIDConnectionAttemptState {
         return fail("HID connection timed out", closeACL: isACLConnected)
     }
 
-    mutating func aclUnavailableBeforeChannel(psm: UInt16) -> HIDConnectionRecoveryAction {
-        guard phase == .openingControl || phase == .openingInterrupt else { return .none }
+    mutating func aclUnavailableBeforeChannel(
+        psm: UInt16, aclLikelyLive: Bool = false, stillPoisonedAfterDetox: Bool = false
+    ) -> HIDConnectionRecoveryAction {
+        guard isOpening(psm: psm) else { return .none }
         let reason = "Classic ACL unavailable before PSM \(psm)"
-        if recoveryAttempt < maxRecoveryAttempts {
-            return retry(reason, closeACL: false)
+        if !stillPoisonedAfterDetox && recoveryAttempt < maxRecoveryAttempts {
+            return retry(reason, closeACL: aclLikelyLive)
         }
-        return fail(reason, closeACL: false)
+        // Only PSM 17 immediately follows a successful ACL callback.
+        return fail(reason, closeACL: aclLikelyLive, requiresAppRestart: stillPoisonedAfterDetox || psm == 17)
     }
 
     mutating func controlChannelDidOpen() -> HIDConnectionRecoveryAction {
@@ -149,8 +152,8 @@ struct HIDConnectionAttemptState {
         )
     }
 
-    private mutating func fail(_ reason: String, closeACL: Bool) -> HIDConnectionRecoveryAction {
+    private mutating func fail(_ reason: String, closeACL: Bool, requiresAppRestart: Bool = false) -> HIDConnectionRecoveryAction {
         phase = .failed(reason)
-        return .fail(reason: reason, closeACL: closeACL)
+        return .fail(reason: reason, closeACL: closeACL, requiresAppRestart: requiresAppRestart)
     }
 }

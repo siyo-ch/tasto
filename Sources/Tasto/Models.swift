@@ -212,7 +212,7 @@ enum DeviceConnectionState: Equatable {
     case disconnected
     case connecting
     case connected
-    case failed(String)
+    case failed(String, requiresAppRestart: Bool = false)
 
     var isConnected: Bool {
         if case .connected = self { return true }
@@ -221,6 +221,11 @@ enum DeviceConnectionState: Equatable {
 
     var isConnecting: Bool {
         if case .connecting = self { return true }
+        return false
+    }
+
+    var requiresAppRestart: Bool {
+        if case .failed(_, true) = self { return true }
         return false
     }
 
