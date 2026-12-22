@@ -189,14 +189,29 @@ struct L10n: Sendable {
     // MARK: - Hotkey Dock
 
     var hotkeyTitle: String { t("全局音量快捷键", "Global Volume Shortcut") }
-    var hotkeyActiveSubtitle: String { t("已启用 · 不影响 Mac 输入焦点", "Active · Keeps Mac focus") }
-    var hotkeyIdleSubtitle: String { t("普通音量键仍控制 Mac", "Standard keys control Mac") }
+    func hotkeyStatus(_ status: GlobalShortcutStatus) -> String {
+        switch status {
+        case .permissionRequired: t("需要辅助功能权限", "Accessibility required")
+        case .off: t("已关闭", "Off")
+        case .starting: t("正在启用…", "Starting…")
+        case .unavailable: t("监听启动失败，请重试", "Couldn’t start shortcuts")
+        case .active: t("已启用", "Active")
+        }
+    }
+
     var hotkeyModifierHelp: String { t("点击切换修饰键（Option / Control）", "Change modifier key (Option / Control)") }
-    var accessibilityRequired: String { t("需开启「辅助功能」才能监听组合键", "Accessibility permission required") }
+    var accessibilityRequired: String { t("允许 Tasto 监听组合键", "Allow Tasto to detect shortcuts") }
     var accessibilityMacOS27Hint: String {
-        t("系统设置中可能显示为「设备控制与数据访问」；若开关已开仍提示，请先点 − 删除旧项再重新添加。", "Shown as “Device Control and Data Access” on macOS 27. If already enabled, remove (−) and re-add Tasto.")
+        t("系统设置中可能显示为「设备控制与数据访问」。如果已授权，点上方开关重新检查。", "Look for “Device Control and Data Access” in System Settings. If already enabled, click the switch above to check again.")
     }
     var accessibilityGrant: String { t("去授权", "Grant") }
+    var shortcutRetryHint: String { t("点上方开关重试，或取消启用。", "Click the switch above to retry or cancel activation.") }
+    var shortcutAccessMissing: String { t("Tasto 仍未获得辅助功能权限", "Tasto still needs access") }
+    var shortcutAccessRecovery: String {
+        t("请在系统设置中允许 Tasto。如果已经打开，请选中 Tasto，点 − 移除，再点 + 添加访达中显示的这份应用。", "Allow Tasto in System Settings. If it’s already on, select Tasto, click − to remove it, then click + to add the copy shown in Finder.")
+    }
+    var revealTasto: String { t("在访达中显示 Tasto", "Show Tasto in Finder") }
+    var cancel: String { t("取消", "Cancel") }
 
     // MARK: - Inspector & Settings
 
@@ -211,7 +226,6 @@ struct L10n: Sendable {
     var tabShortcuts: String { t("快捷键", "Shortcuts") }
     var customizeShortcuts: String { t("自定义快捷键…", "Customize Shortcuts…") }
     var enableShortcuts: String { t("启用全局快捷键", "Enable Global Shortcuts") }
-    var accessibilityGranted: String { t("辅助功能已授权", "Accessibility granted") }
     var recordShortcut: String { t("录制快捷键", "Record Shortcut") }
     var clearShortcut: String { t("清除快捷键", "Clear Shortcut") }
     var pressKeys: String { t("请按键…", "Press keys…") }

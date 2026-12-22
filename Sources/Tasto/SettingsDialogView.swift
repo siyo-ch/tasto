@@ -168,7 +168,7 @@ struct SettingsDialogView: View {
         .background(palette.windowTint.ignoresSafeArea().allowsHitTesting(false))
         .background(SettingsWindowBridge(hotkeys: hotkeys).allowsHitTesting(false))
         .onAppear {
-            hotkeys.refreshAccessibilityStatus()
+            hotkeys.refreshStatus()
             launchAtLogin.refresh()
         }
         .onChange(of: tab) { _, _ in hotkeys.cancelRecording() }
@@ -449,29 +449,19 @@ struct SettingsDialogView: View {
     }
 
     @ViewBuilder private var shortcuts: some View {
+        let status = hotkeys.status
         card {
-            row(l10n.enableShortcuts,
-                hotkeys.isAccessibilityTrusted ? l10n.accessibilityGranted : l10n.accessibilityRequired,
-                color: hotkeys.isAccessibilityTrusted ? palette.textSecondary : palette.caution) {
-                if !hotkeys.isAccessibilityTrusted {
-                    capsule(l10n.accessibilityGrant) {
-                        hotkeys.cancelRecording()
-                        hotkeys.isEnabled = true
-                        hotkeys.requestAccessibilityPermission()
-                        hotkeys.openAccessibilitySettings()
-                    }
+            row(l10n.enableShortcuts, l10n.hotkeyStatus(status), color: palette.hotkeyStatusColor(status)) {
+                if status == .permissionRequired {
+                    capsule(hotkeys.hasRequestedAccess ? l10n.showInspectorHelp : l10n.accessibilityGrant,
+                            action: hotkeys.requestShortcutAccess)
                 }
-                toggle(l10n.enableShortcuts, $hotkeys.isEnabled)
-                    .onChange(of: hotkeys.isEnabled) { _, enabled in
-                        hotkeys.cancelRecording()
-                        if enabled && !hotkeys.isAccessibilityTrusted { hotkeys.requestAccessibilityPermission() }
-                    }
+                GlobalShortcutToggle(hotkeys: hotkeys, title: l10n.enableShortcuts, palette: palette)
             }
-            if !hotkeys.isAccessibilityTrusted {
-                Text(l10n.accessibilityMacOS27Hint)
+            if status == .permissionRequired || status == .unavailable {
+                ShortcutActivationHelp(hotkeys: hotkeys)
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.bottom, 14)
             }
         }

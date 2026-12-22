@@ -7,6 +7,61 @@ final class ShortcutTests: XCTestCase {
         ShortcutBinding(trigger: .keyboard(CGKeyCode(code)), modifiers: modifiers)
     }
 
+    func testShortcutStatusRequiresPermissionAndRunningTap() {
+        // A saved preference can outlive macOS trust for the installed app.
+        XCTAssertEqual(GlobalShortcutStatus(enabled: true, trusted: false, tapRunning: false), .permissionRequired)
+        XCTAssertEqual(GlobalShortcutStatus(enabled: true, trusted: false, tapRunning: true), .permissionRequired)
+        XCTAssertEqual(GlobalShortcutStatus(enabled: false, trusted: false, tapRunning: false), .permissionRequired)
+        XCTAssertEqual(GlobalShortcutStatus(enabled: true, trusted: true, tapRunning: false), .unavailable)
+        XCTAssertEqual(GlobalShortcutStatus(enabled: true, trusted: true, tapRunning: false, starting: true), .starting)
+        XCTAssertEqual(GlobalShortcutStatus(enabled: false, trusted: true, tapRunning: false, starting: true), .off)
+        XCTAssertEqual(GlobalShortcutStatus(enabled: false, trusted: true, tapRunning: false), .off)
+        XCTAssertEqual(GlobalShortcutStatus(enabled: true, trusted: true, tapRunning: true), .active)
+    }
+
+    @MainActor
+    func testCancelPendingActivationStaysOffAfterGrant() {
+        var trusted = false
+        let monitor = GlobalHotkeyMonitor(logger: LogStore(), checkAccessibility: { trusted },
+                                         onCycle: { XCTFail() }, onCommand: { _ in XCTFail() })
+        defer { monitor.stop() }
+        XCTAssertFalse(monitor.canCancelActivation)
+        monitor.setShortcutsEnabled(true)
+        XCTAssertTrue(monitor.canCancelActivation)
+        XCTAssertEqual(monitor.status, .permissionRequired)
+        monitor.cancelActivation()
+        XCTAssertFalse(monitor.isEnabled)
+        XCTAssertFalse(monitor.canCancelActivation)
+
+        // macOS can grant access after the user has already cancelled in Tasto.
+        trusted = true
+        monitor.refreshStatus()
+        XCTAssertEqual(monitor.status, .off)
+        XCTAssertFalse(monitor.isTapRunning)
+    }
+
+    @MainActor
+    func testShortcutSwitchRechecksSavedPreferenceWithoutAssumingAccess() {
+        var checks = 0
+        let monitor = GlobalHotkeyMonitor(logger: LogStore(), checkAccessibility: {
+            checks += 1
+            return false
+        }, onCycle: { XCTFail() }, onCommand: { _ in XCTFail() })
+        defer { monitor.stop() }
+        monitor.isEnabled = true
+        monitor.beginRecording(.mute)
+        let beforeClick = checks
+        monitor.setShortcutsEnabled(true)
+        XCTAssertEqual(checks, beforeClick + 1)
+        XCTAssertNil(monitor.recording)
+        XCTAssertTrue(monitor.isEnabled)
+        XCTAssertEqual(monitor.status, .permissionRequired)
+        XCTAssertFalse(monitor.isTapRunning)
+        XCTAssertFalse(monitor.hasRequestedAccess)
+        monitor.setShortcutsEnabled(false)
+        XCTAssertFalse(monitor.isEnabled)
+    }
+
     func testNormalFunctionAndMediaKeyValidation() {
         for code in [kVK_ANSI_A, kVK_UpArrow, kVK_Space, kVK_Return] {
             XCTAssertFalse(key(code).isValid)

@@ -6,6 +6,63 @@ enum RemoteSurface {
     case popover
 }
 
+struct GlobalShortcutToggle: View {
+    @ObservedObject var hotkeys: GlobalHotkeyMonitor
+    let title: String
+    let palette: TastoPalette
+    @Environment(\.locale) private var locale
+    @State private var showAccessHelp = false
+
+    var body: some View {
+        let l10n = L10n(locale: locale)
+        Toggle(title, isOn: Binding(
+            get: { hotkeys.status == .active },
+            set: { enabled in
+                hotkeys.setShortcutsEnabled(enabled)
+                showAccessHelp = enabled && hotkeys.status == .permissionRequired
+            }
+        ))
+        .labelsHidden()
+        .toggleStyle(.switch)
+        .controlSize(.small)
+        .tint(palette.accentTint)
+        .accessibilityHint(l10n.hotkeyStatus(hotkeys.status))
+        .onChange(of: hotkeys.isAccessibilityTrusted) { _, trusted in
+            if trusted { showAccessHelp = false }
+        }
+        .alert(l10n.shortcutAccessMissing, isPresented: $showAccessHelp) {
+            Button(l10n.showInspectorHelp, action: hotkeys.openAccessibilitySettings)
+            Button(l10n.revealTasto) {
+                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+            }
+            Button(l10n.cancel, role: .cancel, action: hotkeys.cancelActivation)
+        } message: {
+            Text(l10n.shortcutAccessRecovery)
+        }
+    }
+}
+
+/// Keep the switch tied to a working listener while still letting the user
+/// withdraw a pending request from either shortcut panel.
+struct ShortcutActivationHelp: View {
+    @ObservedObject var hotkeys: GlobalHotkeyMonitor
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let l10n = L10n(locale: locale)
+        HStack(spacing: 8) {
+            Text(hotkeys.status == .unavailable ? l10n.shortcutRetryHint : l10n.accessibilityMacOS27Hint)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if hotkeys.canCancelActivation {
+                Button(l10n.cancel, action: hotkeys.cancelActivation)
+                    .buttonStyle(.link)
+                    .fixedSize()
+            }
+        }
+    }
+}
+
 private final class MenuBarAnchorNSView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -104,10 +161,7 @@ struct RemoteDeckView: View {
             }
         }
         .onAppear {
-            hotkeys.refreshAccessibilityStatus()
-            if hotkeys.isAccessibilityTrusted && hotkeys.isEnabled && !hotkeys.isTapRunning {
-                hotkeys.start()
-            }
+            hotkeys.refreshStatus()
             hid.refreshPairedDevices()
             launchAtLogin.refresh()
         }
@@ -785,6 +839,7 @@ struct RemoteDeckView: View {
 
     private func hotkeyDockCard(palette: TastoPalette, l10n: L10n) -> some View {
         let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
+        let status = hotkeys.status
 
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -805,7 +860,7 @@ struct RemoteDeckView: View {
                             accessibilityLabelText: l10n.hotkeyModifierHelp
                         ) {
                             HStack(spacing: 3) {
-                                let active = hotkeys.isEnabled && hotkeys.isAccessibilityTrusted
+                                let active = status == .active
                                 if let preset = hotkeys.shortcuts.volumePreset {
                                     ForEach(preset.symbols, id: \.self) { sym in
                                         KeycapBadge(sym, isAccent: active, interactive: true)
@@ -840,84 +895,61 @@ struct RemoteDeckView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    Text(
-                        hotkeys.isEnabled && hotkeys.isTapRunning
-                            ? l10n.hotkeyActiveSubtitle
-                            : l10n.hotkeyIdleSubtitle
-                    )
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(
-                        hotkeys.isEnabled && hotkeys.isTapRunning
-                            ? palette.accent
-                            : palette.textSecondary
-                    )
-                    .lineLimit(1)
+                    Text(l10n.hotkeyStatus(status))
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(palette.hotkeyStatusColor(status))
+                        .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                Toggle("", isOn: Binding(
-                    get: { hotkeys.isEnabled },
-                    set: { newValue in
-                        if newValue && !hotkeys.isAccessibilityTrusted {
-                            hotkeys.requestAccessibilityPermission()
-                        }
-                        hotkeys.isEnabled = newValue
-                    }
-                ))
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .tint(palette.accentTint)
+                GlobalShortcutToggle(hotkeys: hotkeys, title: l10n.hotkeyTitle, palette: palette)
             }
             .padding(TastoLayout.cardPadding)
 
-            if !hotkeys.isAccessibilityTrusted {
+            if status == .permissionRequired || status == .unavailable {
                 Rectangle()
                     .fill(palette.divider)
                     .frame(height: 0.5)
                     .padding(.horizontal, TastoLayout.cardPadding)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "hand.raised")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(palette.textSecondary)
+                    if status == .permissionRequired {
+                        HStack(spacing: 8) {
+                            Image(systemName: "hand.raised")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(palette.textSecondary)
 
-                        Text(l10n.accessibilityRequired)
-                            .font(.system(size: 11, weight: .regular))
-                            .foregroundStyle(palette.textSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Button {
-                            hotkeys.isEnabled = true
-                            hotkeys.requestAccessibilityPermission()
-                            hotkeys.openAccessibilitySettings()
-                        } label: {
-                            Text(l10n.accessibilityGrant)
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.textPrimary)
+                            Text(l10n.accessibilityRequired)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 10)
-                                .frame(height: 24)
-                                .contentShape(Capsule(style: .continuous))
-                                .tastoLiquidGlass(
-                                    in: Capsule(style: .continuous),
-                                    interactive: true,
-                                    reduceTransparency: reduceTransparency,
-                                    fallbackColor: palette.fallbackGlassFill
-                                )
+                                .truncationMode(.tail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                            Button(action: hotkeys.requestShortcutAccess) {
+                                Text(hotkeys.hasRequestedAccess ? l10n.showInspectorHelp : l10n.accessibilityGrant)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 24)
+                                    .contentShape(Capsule(style: .continuous))
+                                    .tastoLiquidGlass(
+                                        in: Capsule(style: .continuous),
+                                        interactive: true,
+                                        reduceTransparency: reduceTransparency,
+                                        fallbackColor: palette.fallbackGlassFill
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
 
                     if hotkeys.isEnabled {
-                        Text(l10n.accessibilityMacOS27Hint)
+                        ShortcutActivationHelp(hotkeys: hotkeys)
                             .font(.system(size: 10, weight: .regular))
                             .foregroundStyle(palette.textTertiary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(.horizontal, TastoLayout.cardPadding)

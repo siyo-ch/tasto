@@ -3,28 +3,66 @@ import AppKit
 import ApplicationServices
 import Carbon
 
+enum GlobalShortcutStatus {
+    case permissionRequired, off, starting, unavailable, active
+
+    init(enabled: Bool, trusted: Bool, tapRunning: Bool, starting: Bool = false) {
+        if !trusted {
+            self = .permissionRequired
+        } else if !enabled {
+            self = .off
+        } else if starting && !tapRunning {
+            self = .starting
+        } else {
+            self = tapRunning ? .active : .unavailable
+        }
+    }
+}
+
 @MainActor
 final class GlobalHotkeyMonitor: ObservableObject {
     @Published private(set) var isAccessibilityTrusted: Bool = false
     @Published private(set) var isTapRunning: Bool = false
+    @Published private var isStarting = false
+    @Published private(set) var hasRequestedAccess = false
+
+    // Keep the user's preference while macOS permission is pending.
     @Published var isEnabled: Bool = false {
         didSet {
             if isEnabled {
-                start()
+                refreshStatus()
             } else {
                 stop()
             }
         }
     }
+
+    var status: GlobalShortcutStatus {
+        GlobalShortcutStatus(enabled: isEnabled, trusted: isAccessibilityTrusted,
+                             tapRunning: isTapRunning, starting: isStarting)
+    }
+
+    var canCancelActivation: Bool {
+        isEnabled && status != .active
+    }
+
+    func cancelActivation() {
+        // An alert may outlive a successful grant in System Settings.
+        guard canCancelActivation else { return }
+        setShortcutsEnabled(false)
+    }
+
     @Published private(set) var shortcuts: ShortcutTable {
         didSet {
-            sharedState.table = shortcuts
+            let table = shortcuts
+            updateContext { $0.table = table }
             shortcuts.save(to: defaults)
         }
     }
     @Published private(set) var recording: HotkeyAction?
     @Published private(set) var invalidRecording = false
     private var hintTask: Task<Void, Never>?
+    private var recordingID = 0
 
     func applyPreset(_ modifier: HotkeyModifier) {
         cancelRecording()
@@ -45,16 +83,36 @@ final class GlobalHotkeyMonitor: ObservableObject {
 
     func beginRecording(_ action: HotkeyAction) {
         cancelRecording()
-        sharedState.resetGesture()
         recording = action
-        sharedState.capture = { [weak self] binding in self?.record(binding) }
+        let capture = recordingHandler()
+        updateContext {
+            $0.resetGesture()
+            $0.capture = capture
+        }
     }
 
     func cancelRecording() {
-        sharedState.capture = nil
+        if recording != nil {
+            recordingID &+= 1
+            updateContext { $0.capture = nil }
+        }
         recording = nil
         hintTask?.cancel()
         invalidRecording = false
+    }
+
+    // A recorded press can arrive on the main queue after cancellation, a new
+    // recording of the same action, or replacement of the tap.
+    private func recordingHandler() -> (@Sendable (ShortcutBinding) -> Void)? {
+        guard recording != nil else { return nil }
+        let id = recordingID
+        let generation = tapGeneration
+        return { [weak self] binding in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.recordingID == id, self.tapGeneration == generation else { return }
+                self.record(binding)
+            }
+        }
     }
 
     func record(_ binding: ShortcutBinding) {
@@ -77,16 +135,23 @@ final class GlobalHotkeyMonitor: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    private let checkAccessibility: () -> Bool
     private let logger: LogStore
     private let onCycle: @MainActor () -> Void
     private let onCommand: @MainActor (MediaCommand) -> Void
 
-    private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
+    private var eventLoop: HotkeyEventLoop?
+    private var context: CallbackContext?
+    private var tapGeneration = 0
     private var trustPollTimer: Timer?
     private var activeObserver: NSObjectProtocol?
 
-    /// State accessed strictly on the main runloop (where the CGEventTap source and timers run).
+    private func updateContext(_ operation: @escaping @Sendable (CallbackContext) -> Void) {
+        guard let context else { return }
+        eventLoop?.perform { operation(context) }
+    }
+
+    /// Once installed, mutable state belongs exclusively to the event loop.
     final class CallbackContext: @unchecked Sendable {
         var table = ShortcutTable() {
             didSet { resetGesture() }
@@ -95,7 +160,9 @@ final class GlobalHotkeyMonitor: ObservableObject {
             get { table.activePreset ?? .option }
             set { table.apply(newValue) }
         }
-        var tap: CFMachPort?
+        private var tap: CFMachPort?
+        private var source: CFRunLoopSource?
+        var requestRefresh: (() -> Void)?
         var capture: ((ShortcutBinding) -> Void)?
         // Tagged triggers keep virtual key codes distinct from NX codes (e.g. A and Volume Up).
         private var swallowed = Set<ShortcutTrigger>()
@@ -135,6 +202,57 @@ final class GlobalHotkeyMonitor: ObservableObject {
             captured.removeAll()
         }
 
+        var isListening: Bool {
+            guard let tap else { return false }
+            return CFMachPortIsValid(tap) && CGEvent.tapIsEnabled(tap: tap)
+        }
+
+        func installTap() -> Bool {
+            // NX_SYSDEFINED = 14. Observe flagsChanged without consuming it.
+            let mask: CGEventMask = (1 << 14) | (1 << CGEventType.keyDown.rawValue)
+                | (1 << CGEventType.keyUp.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
+            guard let tap = CGEvent.tapCreate(
+                tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
+                eventsOfInterest: mask, callback: GlobalHotkeyMonitor.eventTapCallback,
+                userInfo: Unmanaged.passUnretained(self).toOpaque()
+            ) else { return false }
+            self.tap = tap
+            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                uninstallTap()
+                return false
+            }
+            self.source = source
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .defaultMode)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            guard isListening else {
+                uninstallTap()
+                return false
+            }
+            return true
+        }
+
+        func uninstallTap() {
+            if let tap {
+                CGEvent.tapEnable(tap: tap, enable: false)
+                if let source { CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .defaultMode) }
+                CFMachPortInvalidate(tap)
+            }
+            tap = nil
+            source = nil
+            capture = nil
+            resetTap()
+        }
+
+        func recoverDisabledTap(_ type: CGEventType) {
+            // Stop repeats, but still swallow the release of an intercepted press.
+            resetGesture()
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            let enabled = isListening
+            let reason = type == .tapDisabledByTimeout ? "timeout" : "user input"
+            log("CGEventTap disabled by \(reason), re-enabled=\(enabled)")
+            if !enabled || type == .tapDisabledByUserInput { requestRefresh?() }
+        }
+
         func flagsChanged(_ flags: CGEventFlags, at timestamp: CGEventTimestamp) {
             if burst.flagsChanged(flags, at: timestamp) {
                 log("Modifier cleared within 65 ms of a volume press; watching for adjacent steps")
@@ -161,6 +279,8 @@ final class GlobalHotkeyMonitor: ObservableObject {
             let binding = ShortcutBinding(trigger: trigger, modifiers: ShortcutModifiers(flags: flags))
             let wasDown = swallowed.contains(trigger)
             let repeated = isRepeat && wasDown
+            // A release may have been lost while the system disabled the tap.
+            if !isRepeat { swallowed.remove(trigger) }
             if let capture {
                 swallowed.insert(trigger)
                 captured.insert(trigger)
@@ -196,6 +316,9 @@ final class GlobalHotkeyMonitor: ObservableObject {
                 log("Continuing volume burst without modifier flags: \(action.rawValue)")
             } else {
                 resetGesture()
+                // A modifier may disappear before the last hardware repeat.
+                // Do not hand a held, already consumed press back to macOS.
+                if repeated { return true }
                 if case .mediaKey(let command) = trigger {
                     log("Passed through \(command.rawValue) flags=0x\(String(flags.rawValue, radix: 16)) repeat=\(isRepeat)")
                 }
@@ -257,41 +380,54 @@ final class GlobalHotkeyMonitor: ObservableObject {
                 self.handler(held.command, true)
             }
             holdRepeatTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
+            RunLoop.current.add(timer, forMode: .common)
         }
     }
 
-    private lazy var sharedState: CallbackContext = {
+    private func makeContext() -> CallbackContext {
+        let generation = tapGeneration
         let context = CallbackContext(
             handler: { [weak self] command, isRepeat in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.tapGeneration == generation else { return }
                     self.logger.log(.hotkey, "Intercepted \(command.rawValue)\(isRepeat ? " (repeat)" : "") -> routing to remote")
                     self.onCommand(command)
                 }
             },
-            log: { [weak self] msg in
-                self?.logger.logAsync(.hotkey, msg)
+            log: { [weak logger] message in
+                logger?.logAsync(.hotkey, message)
             },
             cycle: { [weak self] in
-                Task { @MainActor in self?.onCycle() }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.tapGeneration == generation else { return }
+                    self.onCycle()
+                }
             },
             liveKeyState: { code in
                 CGEventSource.keyState(.hidSystemState, key: code)
             }
         )
+        context.requestRefresh = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.tapGeneration == generation else { return }
+                self.refreshStatus()
+            }
+        }
         context.table = shortcuts
+        context.capture = recordingHandler()
         return context
-    }()
+    }
 
     init(logger: LogStore, defaults: UserDefaults = .standard,
+         checkAccessibility: @escaping () -> Bool = AXIsProcessTrusted,
          onCycle: @escaping @MainActor () -> Void, onCommand: @escaping @MainActor (MediaCommand) -> Void) {
         self.defaults = defaults
+        self.checkAccessibility = checkAccessibility
         self.shortcuts = ShortcutTable.load(from: defaults)
         self.logger = logger
         self.onCycle = onCycle
         self.onCommand = onCommand
-        refreshAccessibilityStatus()
+        refreshStatus()
 
         activeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
@@ -299,11 +435,7 @@ final class GlobalHotkeyMonitor: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.refreshAccessibilityStatus()
-                if self.isAccessibilityTrusted && self.isEnabled && !self.isTapRunning {
-                    self.start()
-                }
+                self?.refreshStatus()
             }
         }
     }
@@ -312,58 +444,89 @@ final class GlobalHotkeyMonitor: ObservableObject {
         if let observer = activeObserver {
             NotificationCenter.default.removeObserver(observer)
         }
-        if let tap = eventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
+        if let context {
+            eventLoop?.perform { context.uninstallTap() }
         }
     }
 
-    func refreshAccessibilityStatus() {
-        let trusted = AXIsProcessTrusted()
+    func refreshStatus() {
+        let trusted = checkAccessibility()
         if trusted != isAccessibilityTrusted {
             isAccessibilityTrusted = trusted
             logger.log(.hotkey, "Accessibility permission: \(trusted ? "GRANTED" : "NOT GRANTED")")
-        } else {
-            isAccessibilityTrusted = trusted
+        }
+
+        guard isEnabled, trusted else {
+            stopTap()
+            if isEnabled { startTrustPolling() }
+            return
+        }
+        // Poll only for a pending permission. If the tap itself fails, retry
+        // on the next explicit click or app activation, not every second.
+        stopTrustPolling()
+        guard let current = context else {
+            startTap()
+            return
+        }
+        guard isTapRunning else { return }
+        eventLoop?.perform { [weak self] in
+            guard !current.isListening else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.context === current else { return }
+                self.stopTap()
+                self.refreshStatus()
+            }
         }
     }
 
-    func requestAccessibilityPermission() {
+    func setShortcutsEnabled(_ enabled: Bool) {
+        cancelRecording()
+        // Re-check even when the saved preference was already on.
+        if enabled && isEnabled {
+            refreshStatus()
+        } else {
+            isEnabled = enabled
+        }
+    }
+
+    func requestShortcutAccess() {
+        setShortcutsEnabled(true)
+        guard !isAccessibilityTrusted else { return }
+        if hasRequestedAccess {
+            openAccessibilitySettings()
+            return
+        }
+
+        // The prompt is asynchronous. Opening Settings at the same time can
+        // put it in front of the system prompt. Offer the direct link separately.
+        hasRequestedAccess = true
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         let options = [key: true] as CFDictionary
         let trusted = AXIsProcessTrustedWithOptions(options)
-        isAccessibilityTrusted = trusted
         logger.log(.hotkey, "Prompted Accessibility permission -> currently \(trusted ? "GRANTED" : "NOT GRANTED")")
-
         if trusted {
-            if isEnabled && !isTapRunning {
-                start()
-            }
-        } else {
-            startTrustPolling()
+            refreshStatus()
         }
     }
 
     private func startTrustPolling() {
         guard trustPollTimer == nil else { return }
+        logger.log(.hotkey, "Global shortcuts are waiting for Accessibility permission. Click Grant to enable Tasto.")
         trustPollTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] timer in
             Task { @MainActor [weak self] in
-                guard let self else {
+                guard let self, self.trustPollTimer === timer else {
                     timer.invalidate()
                     return
                 }
-                self.refreshAccessibilityStatus()
-                if self.isAccessibilityTrusted {
-                    timer.invalidate()
-                    self.trustPollTimer = nil
-                    if self.isEnabled && !self.isTapRunning {
-                        self.start()
-                    }
-                }
+                self.refreshStatus()
             }
         }
     }
 
     func openAccessibilitySettings() {
+        refreshStatus()
+        guard !isAccessibilityTrusted else { return }
+        hasRequestedAccess = true
         logger.log(.hotkey, "Opening System Settings -> Privacy & Security -> Accessibility…")
         guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else {
             return
@@ -379,72 +542,47 @@ final class GlobalHotkeyMonitor: ObservableObject {
         }
     }
 
-    func start() {
-        stopTap()
-        refreshAccessibilityStatus()
-
-        guard isAccessibilityTrusted else {
-            logger.log(.hotkey, "Cannot start active CGEventTap without Accessibility permission. Click 'Grant' and enable Tasto in Privacy & Security -> Accessibility.")
-            isTapRunning = false
-            startTrustPolling()
-            return
+    private func startTap() {
+        guard context == nil else { return }
+        let loop = eventLoop ?? HotkeyEventLoop()
+        eventLoop = loop
+        let current = makeContext()
+        context = current
+        isStarting = true
+        loop.perform { [weak self] in
+            let enabled = current.installTap()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.context === current else { return }
+                self.isStarting = false
+                if enabled {
+                    self.isTapRunning = true
+                    self.logger.log(.hotkey, "Active CGEventTap STARTED on dedicated hotkey thread.")
+                } else {
+                    self.logger.log(.hotkey, "Could not start CGEventTap. Check Accessibility permission for Tasto.")
+                    self.stopTap()
+                }
+            }
         }
+    }
 
+    private func stopTrustPolling() {
         trustPollTimer?.invalidate()
         trustPollTimer = nil
-
-        // NX_SYSDEFINED = 14 (delivers media / volume keys as NSEvent.subtype == 8)
-        // Observe flagsChanged without consuming it so modifier release stops hold-repeat.
-        let nxSysDefinedType: CGEventType = CGEventType(rawValue: 14) ?? .null
-        let eventMask: CGEventMask = (1 << nxSysDefinedType.rawValue)
-            | (1 << CGEventType.keyDown.rawValue)
-            | (1 << CGEventType.keyUp.rawValue)
-            | (1 << CGEventType.flagsChanged.rawValue)
-
-        let userInfo = Unmanaged.passUnretained(sharedState).toOpaque()
-        guard let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: eventMask,
-            callback: Self.eventTapCallback,
-            userInfo: userInfo
-        ) else {
-            logger.log(.hotkey, "CGEvent.tapCreate returned nil! Check Accessibility permission for Tasto.")
-            isTapRunning = false
-            startTrustPolling()
-            return
-        }
-
-        sharedState.tap = tap
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-
-        self.eventTap = tap
-        self.runLoopSource = source
-        self.isTapRunning = true
-        logger.log(.hotkey, "Active CGEventTap STARTED for keyboard and media shortcuts.")
     }
 
     func stop() {
-        trustPollTimer?.invalidate()
-        trustPollTimer = nil
+        stopTrustPolling()
         stopTap()
     }
 
     private func stopTap() {
-        if let tap = eventTap {
-            CGEvent.tapEnable(tap: tap, enable: false)
-            if let source = runLoopSource {
-                CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            }
-            CFMachPortInvalidate(tap)
-        }
-        sharedState.resetTap()
-        sharedState.tap = nil
-        eventTap = nil
-        runLoopSource = nil
+        guard let previous = context else { return }
+        context = nil
+        tapGeneration &+= 1
+        // Keep userInfo alive until the source is removed on its own thread.
+        // Both teardown and a possible new install are ordered on this loop.
+        eventLoop?.perform { previous.uninstallTap() }
+        isStarting = false
         if isTapRunning {
             isTapRunning = false
             logger.log(.hotkey, "CGEventTap STOPPED.")
@@ -476,25 +614,23 @@ final class GlobalHotkeyMonitor: ObservableObject {
         return flags
     }
 
-    private static let eventTapCallback: CGEventTapCallBack = { _, type, event, userInfo in
+    nonisolated private static let eventTapCallback: CGEventTapCallBack = { _, type, event, userInfo in
         guard let userInfo else {
             return Unmanaged.passUnretained(event)
         }
         let ctx = Unmanaged<CallbackContext>.fromOpaque(userInfo).takeUnretainedValue()
+        return shouldConsume(event, type: type, context: ctx) ? nil : Unmanaged.passUnretained(event)
+    }
 
-        // Re-enable automatically if macOS disables the tap due to timeout
+    nonisolated static func shouldConsume(_ event: CGEvent, type: CGEventType, context ctx: CallbackContext) -> Bool {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            ctx.resetTap()
-            if let tap = ctx.tap {
-                CGEvent.tapEnable(tap: tap, enable: true)
-                ctx.log("CGEventTap was disabled by system (\(type.rawValue)); re-enabled automatically.")
-            }
-            return Unmanaged.passUnretained(event)
+            ctx.recoverDisabledTap(type)
+            return false
         }
 
         if type == .flagsChanged {
             ctx.flagsChanged(event.flags, at: event.timestamp)
-            return Unmanaged.passUnretained(event)
+            return false
         }
 
         let key: MediaKeyEvent
@@ -502,21 +638,22 @@ final class GlobalHotkeyMonitor: ObservableObject {
             let code = CGKeyCode(truncatingIfNeeded: event.getIntegerValueField(.keyboardEventKeycode))
             let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
             guard let volume = MediaKeyEvent(virtualKey: Int(code), isDown: type == .keyDown, isRepeat: isRepeat) else {
-                let handled = ctx.handle(.virtualKey(code), isDown: type == .keyDown, isRepeat: isRepeat,
-                                         flags: event.flags, at: event.timestamp)
-                return handled ? nil : Unmanaged.passUnretained(event)
+                return ctx.handle(.virtualKey(code), isDown: type == .keyDown, isRepeat: isRepeat,
+                                  flags: event.flags, at: event.timestamp)
             }
             key = volume
         } else {
-            guard type.rawValue == 14, let ns = NSEvent(cgEvent: event),
-                  ns.type == .systemDefined, ns.subtype.rawValue == 8,
-                  let mediaKey = MediaKeyEvent(data1: ns.data1) else {
-                return Unmanaged.passUnretained(event)
+            guard type.rawValue == 14, let mediaKey = autoreleasepool(invoking: { () -> MediaKeyEvent? in
+                guard let ns = NSEvent(cgEvent: event), ns.type == .systemDefined,
+                      ns.subtype.rawValue == 8 else { return nil }
+                return MediaKeyEvent(data1: ns.data1)
+            }) else {
+                return false
             }
             key = mediaKey
         }
 
         let flags = key.isDown ? event.flags.union(ctx.liveFlags()) : event.flags
-        return ctx.handle(key, flags: flags, at: event.timestamp) ? nil : Unmanaged.passUnretained(event)
+        return ctx.handle(key, flags: flags, at: event.timestamp)
     }
 }

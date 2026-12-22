@@ -165,6 +165,14 @@ struct TastoPalette {
             : Color(red: 0.631, green: 0.384, blue: 0.027) // #A16207
     }
 
+    func hotkeyStatusColor(_ status: GlobalShortcutStatus) -> Color {
+        switch status {
+        case .active: accent
+        case .off, .starting: textSecondary
+        case .permissionRequired, .unavailable: caution
+        }
+    }
+
     /// Warm orange ink for Volume Down HUD glyph and key highlight.
     var volumeDown: Color {
         isDark
