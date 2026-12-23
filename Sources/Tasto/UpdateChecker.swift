@@ -74,7 +74,7 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
         logger: LogStore,
         controller: UpdateControlling?,
         defaults: UserDefaults = .standard,
-        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0",
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.1",
         build: String? = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     ) {
         self.logger = logger
