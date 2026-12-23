@@ -86,7 +86,7 @@ final class UpdateChecker: ObservableObject {
 
     init(
         logger: LogStore,
-        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.1",
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.2",
         defaults: UserDefaults = .standard,
         fetchData: (@Sendable (URL) async throws -> Data)? = nil
     ) {

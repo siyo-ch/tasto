@@ -2,39 +2,39 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
-    <key>CFBundleLocalizations</key>
-    <array>
-        <string>en</string>
-        <string>zh-Hans</string>
-        <string>zh-Hant</string>
-    </array>
-    <key>CFBundleDisplayName</key>
-    <string>Tasto</string>
-    <key>CFBundleExecutable</key>
-    <string>Tasto</string>
-    <key>CFBundleIconFile</key>
-    <string>Tasto</string>
-    <key>CFBundleIconName</key>
-    <string>Tasto</string>
-    <key>CFBundleIdentifier</key>
-    <string>com.tasto.app</string>
-    <key>CFBundleInfoDictionaryVersion</key>
-    <string>6.0</string>
-    <key>CFBundleName</key>
-    <string>Tasto</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.0.1</string>
-    <key>CFBundleVersion</key>
-    <string>2</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>26.0</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
-    <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>Tasto uses Classic Bluetooth HID to control volume and media playback on nearby iPhone, iPad, and Android devices.</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Tasto</string>
+	<key>CFBundleExecutable</key>
+	<string>Tasto</string>
+	<key>CFBundleIconFile</key>
+	<string>Tasto</string>
+	<key>CFBundleIconName</key>
+	<string>Tasto</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.tasto.app</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
+	</array>
+	<key>CFBundleName</key>
+	<string>Tasto</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.2</string>
+	<key>CFBundleVersion</key>
+	<string>3</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>26.0</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Tasto uses Classic Bluetooth HID to control volume and media playback on nearby iPhone, iPad, and Android devices.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
 </dict>
 </plist>
