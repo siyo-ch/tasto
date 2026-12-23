@@ -45,8 +45,6 @@ struct L10n: Sendable {
     // MARK: - Header & Toolbar
 
     var showInspectorHelp: String { t("打开设置", "Open Settings") }
-    var openWindowHelp: String { t("打开独立窗口", "Open Window") }
-    var quitAppHelp: String { t("退出 Tasto", "Quit Tasto") }
     var addDeviceHelp: String { t("管理设备与蓝牙设置", "Manage Devices & Bluetooth") }
 
     func latencyBadge(_ ms: Double) -> String {

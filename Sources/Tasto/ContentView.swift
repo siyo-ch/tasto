@@ -91,7 +91,6 @@ struct RemoteDeckView: View {
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.openWindow) private var openWindow
 
     @State private var showPairingGuide = false
     @State private var guideRefreshStarted: Date?
@@ -230,23 +229,6 @@ struct RemoteDeckView: View {
                             help: l10n.showInspectorHelp
                         ) {
                             coordinator.openSettingsWindow()
-                        }
-
-                        if surface == .popover {
-                            GlassIconButton(
-                                "macwindow",
-                                help: l10n.openWindowHelp
-                            ) {
-                                NSApp.activate(ignoringOtherApps: true)
-                                openWindow(id: "main")
-                            }
-
-                            GlassIconButton(
-                                "power",
-                                help: l10n.quitAppHelp
-                            ) {
-                                NSApp.terminate(nil)
-                            }
                         }
                     }
                 }
