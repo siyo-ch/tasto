@@ -248,10 +248,6 @@ final class TastoCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            self?.updater.checkIfDue()
-        }
-
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self else { return }
             self.hid.startService()
@@ -480,8 +476,7 @@ struct TastoApp: App {
                 coordinator: coordinator,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
-                launchAtLogin: coordinator.launchAtLogin,
-                updater: coordinator.updater
+                launchAtLogin: coordinator.launchAtLogin
             )
             .onAppear {
                 appDelegate.coordinator = coordinator
@@ -498,8 +493,7 @@ struct TastoApp: App {
                 coordinator: coordinator,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
-                launchAtLogin: coordinator.launchAtLogin,
-                updater: coordinator.updater
+                launchAtLogin: coordinator.launchAtLogin
             )
             .onAppear {
                 appDelegate.coordinator = coordinator

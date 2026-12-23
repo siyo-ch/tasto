@@ -6,6 +6,7 @@ APP_NAME="Tasto"
 BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
 CONFIG="${1:-debug}"
+source "$ROOT_DIR/scripts/sparkle.sh"
 
 echo "==> Building SwiftPM target (${CONFIG})..."
 cd "$ROOT_DIR"
@@ -18,7 +19,9 @@ if [[ ! -f "$BIN_PATH" ]]; then
 fi
 
 echo "==> Packaging ${APP_BUNDLE}..."
-rm -rf "$APP_BUNDLE"
+if [[ -d "$APP_BUNDLE" ]]; then
+  find "$APP_BUNDLE" -delete
+fi
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 
@@ -42,6 +45,7 @@ if [[ -d "$ROOT_DIR/Resources/Tasto.icon" ]]; then
   rm -f "$BUILD_DIR/icon-partial-info.plist"
 fi
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+embed_sparkle "$APP_BUNDLE" "$(dirname "$BIN_PATH")"
 
 # Prefer Developer ID Application (matches installed /Applications/Tasto.app TCC
 # trust) or a valid local Apple Development identity; fall back cleanly if a
@@ -66,7 +70,7 @@ fi
 SIGNED=0
 for identity in "${CANDIDATE_IDENTITIES[@]+"${CANDIDATE_IDENTITIES[@]}"}"; do
   echo "==> Signing with identity: ${identity} (unsandboxed)"
-  if codesign --force --deep --timestamp=none --sign "$identity" "$APP_BUNDLE"; then
+  if sign_tasto_app "$APP_BUNDLE" "$identity"; then
     SIGNED=1
     break
   fi
@@ -79,11 +83,11 @@ if [[ "$SIGNED" -eq 0 ]]; then
     exit 1
   fi
   echo "==> No usable signing identity succeeded; using ad-hoc signature (-)"
-  codesign --force --deep --sign - "$APP_BUNDLE"
+  sign_tasto_app "$APP_BUNDLE" -
 fi
 
 echo "==> Verifying signature..."
-codesign --verify --verbose=2 "$APP_BUNDLE"
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 echo ""
 echo "Done! App bundle ready at:"

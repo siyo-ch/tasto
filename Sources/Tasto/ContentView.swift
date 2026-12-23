@@ -85,7 +85,6 @@ struct RemoteDeckView: View {
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     @ObservedObject var launchAtLogin: LaunchAtLoginController
-    @ObservedObject var updater: UpdateChecker
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -111,15 +110,6 @@ struct RemoteDeckView: View {
             headerBar(palette: palette, l10n: l10n)
 
             VStack(spacing: TastoLayout.sectionGap) {
-                if updater.shouldShowBanner, let newVersion = updater.availableVersion {
-                    updateBannerCard(
-                        version: newVersion,
-                        notes: updater.availableNotes,
-                        palette: palette,
-                        l10n: l10n
-                    )
-                }
-
                 deviceStageCard(palette: palette, l10n: l10n)
                 remoteDeckTray(palette: palette, l10n: l10n)
                 hotkeyDockCard(palette: palette, l10n: l10n)
@@ -959,71 +949,6 @@ struct RemoteDeckView: View {
         .background(shape.fill(palette.sectionFill))
         .clipShape(shape)
         .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
-    }
-
-    private func updateBannerCard(
-        version: String,
-        notes: String,
-        palette: TastoPalette,
-        l10n: L10n
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
-        return HStack(spacing: 8) {
-            Image(systemName: "arrow.down.circle.fill")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(palette.accent)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(l10n.updateBannerTitle(version: version))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.textPrimary)
-                    .lineLimit(1)
-                Text(notes.isEmpty ? l10n.updateBannerSubtitle : notes)
-                    .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(palette.textSecondary)
-                    .lineLimit(2)
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                updater.openDownloadPortal()
-            } label: {
-                Text(l10n.updatesDownloadAction)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(palette.accent)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 9)
-                    .frame(height: 24)
-                    .contentShape(Capsule(style: .continuous))
-                    .tastoLiquidGlass(
-                        in: Capsule(style: .continuous),
-                        tint: palette.accentTint.opacity(0.20),
-                        interactive: true,
-                        reduceTransparency: reduceTransparency,
-                        fallbackColor: palette.accentSoftFill
-                    )
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                updater.dismissBanner()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(palette.textTertiary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help(l10n.updateBannerDismissHelp)
-        }
-        .padding(.horizontal, TastoLayout.cardPadding)
-        .padding(.vertical, 9)
-        .background(shape.fill(palette.sectionFill))
-        .clipShape(shape)
-        .overlay(shape.strokeBorder(palette.accent.opacity(0.28), lineWidth: 0.75).allowsHitTesting(false))
     }
 
     private func triggerCommandHighlight(_ command: MediaCommand) {

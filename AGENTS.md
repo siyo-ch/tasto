@@ -12,7 +12,7 @@ open build/Tasto.app
 
 - Release build: `bash scripts/build-app.sh release`
 - Always terminate any previously running `Tasto` process before rebuilding and launching `build/Tasto.app` so LaunchServices does not reuse an older instance.
-- `scripts/build-app.sh` compiles `Resources/Tasto.icon` via `xcrun actool` and signs with the local `Apple Development` identity (unsandboxed) when available so macOS TCC remembers Accessibility and Bluetooth permissions across rebuilds. Set `TASTO_SIGN_IDENTITY=-` only when forcing ad-hoc signing.
+- `scripts/build-app.sh` compiles `Resources/Tasto.icon` via `xcrun actool` and prefers Developer ID Application, then Apple Development. Keep the same identity across builds to preserve TCC trust. Set `TASTO_SIGN_IDENTITY=-` only when forcing ad-hoc signing.
 
 ## Permissions & Code Signing
 
@@ -48,19 +48,20 @@ open build/Tasto.app
 ## Release & Distribution
 
 - **Direct distribution only (no App Sandbox)**: Active `CGEventTap` volume interception and Classic Bluetooth HID SDP publication require an unsandboxed app, which is incompatible with Mac App Store sandboxing. Ship pure **`arm64` (Apple silicon · macOS 26+)** signed with **Developer ID Application** + **Hardened Runtime** + **Apple Notarization** in a `.dmg`.
-- **Built-in update notifications (`Sources/Tasto/UpdateChecker.swift`)**:
-  - Uses an ephemeral `URLSession` (zero cookies/cache/telemetry) to fetch `https://tasto.dev/version.json`.
-  - **Security invariant**: Never navigate to an arbitrary URL parsed from `version.json`; always open the hardcoded `UpdateChecker.portalURL` (`https://creem.io/portal/login`) so a compromised manifest cannot redirect users to phishing downloads.
+- **Sparkle updates (`Sources/Tasto/UpdateChecker.swift`)**:
+  - Start one standard updater in the application bundle. Keep XCTest and command-line helpers free of update checks. Sparkle owns scheduling and the controls in Settings → General.
+  - Keep the HTTPS appcast URL and public EdDSA key in `Resources/Info.plist`. Sign the final update archive with the corresponding Keychain key. Never commit private keys or open download URLs from legacy JSON.
+  - Both builds use `scripts/sparkle.sh` to embed Sparkle and sign helpers, the framework and then the app. Reserve `--deep` for signature verification.
 - **Launch at Login (`Sources/Tasto/LaunchAtLoginController.swift`)**: Managed natively via `SMAppService.mainApp`; requires running the signed `.app` from `/Applications` for full system registration.
 - **One-command notarized release (`scripts/release-dmg.sh`)**:
   - Local dry-run check (before Developer ID certificate): `bash scripts/release-dmg.sh --unsigned-local`
   - Signed & notarized release: `TASTO_DEVELOPER_ID="Developer ID Application: ..." TASTO_NOTARY_PROFILE="tasto-notary" bash scripts/release-dmg.sh`
-  - Enforces `lipo -info` (`arm64`), `vtool` (`minos 26.0`), `otool -L` (Apple system libraries only), `codesign --verify --deep --strict`, `notarytool`, `stapler`, and `spctl --assess`.
+  - Enforces `lipo -info` (`arm64`), `vtool` (`minos 26.0`), `otool -L` (Apple system libraries and bundled Sparkle), `codesign --verify --deep --strict`, `notarytool`, `stapler`, and `spctl --assess`.
 
 ## Tasto Repo v1.0 Release Checklist (App-Only)
 
 - [x] Apple silicon (`arm64`) + `macOS 26.0+` target (`Package.swift`, `Resources/Info.plist`, `scripts/build-app.sh`)
-- [x] Native `version.json` update notifications (`UpdateChecker.swift`, hardcoded portal URL) + unit tests
+- [x] Sparkle update checks in Settings → General and unit tests
 - [x] Native Launch at Login (`LaunchAtLoginController.swift`, `SMAppService.mainApp`)
 - [x] Release packaging & notarization script (`scripts/release-dmg.sh`) + `CFBundleShortVersionString = 1.0.0`
 - [x] Open-source compliance (`LICENSE` GPL-3.0 + public `README.md` + git history secret/path scan)

@@ -62,7 +62,7 @@ Mac keyboard / volume knob
 - [Pure Consumer Control](Sources/Tasto/Models.swift) (`0x0C`, CoD `0x00250C`) keeps the iOS keyboard visible.
 - An active [`CGEventTap`](Sources/Tasto/GlobalHotkeyMonitor.swift) intercepts modified media keys and knob turns without changing Mac volume or focus.
 - [Classic Bluetooth](Sources/Tasto/ClassicHIDTransport.swift) uses per-device L2CAP sessions, paced queues, and [out-of-process discovery](Sources/Tasto/PairedDeviceDiscovery.swift).
-- Swift, SwiftUI, and `IOBluetooth` handle offline control. No third-party dependencies or [telemetry](Sources/Tasto/UpdateChecker.swift).
+- Swift, SwiftUI, and `IOBluetooth` handle offline control. [Sparkle](https://sparkle-project.org/) checks for signed updates daily. You can turn off automatic checks or check manually in **Settings → General**.
 
 ## Build & Test
 

@@ -259,15 +259,7 @@ struct L10n: Sendable {
 
     var updatesTitle: String { t("软件更新", "Software Updates") }
     var updatesAutoSubtitle: String { t("自动检查更新", "Automatically check for updates") }
-    var updatesChecking: String { t("正在检查…", "Checking…") }
-    var updatesUpToDate: String { t("已是最新版本", "Up to date") }
-    var updatesFailed: String { t("检查失败，请稍后重试", "Check failed, try again later") }
-    func updatesAvailableSubtitle(version: String) -> String { t("发现新版本 v\(version)", "v\(version) available") }
-    var updatesCheckAction: String { t("检查", "Check") }
-    var updatesDownloadAction: String { t("去下载", "Download") }
-    func updateBannerTitle(version: String) -> String { t("新版本 v\(version) 已发布", "Tasto v\(version) is available") }
-    var updateBannerSubtitle: String { t("前往 Creem 客户中心免费下载覆盖升级", "Download free update from Creem Customer Portal") }
-    var updateBannerDismissHelp: String { t("忽略此版本提醒", "Dismiss update notice") }
+    var updatesCheckAction: String { t("检查更新…", "Check for Updates…") }
 
     var hidProfileTitle: String { t("HID 设备模式", "HID Profile") }
     var hidProfileRemote: String { t("遥控器（推荐）", "Remote (Default)") }

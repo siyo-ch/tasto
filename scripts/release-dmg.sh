@@ -21,6 +21,7 @@ BUILD_DIR="$ROOT_DIR/build"
 RELEASE_DIR="$BUILD_DIR/release-dmg"
 APP_BUNDLE="$RELEASE_DIR/${APP_NAME}.app"
 UNSIGNED_LOCAL=false
+source "$ROOT_DIR/scripts/sparkle.sh"
 
 for arg in "$@"; do
   case "$arg" in
@@ -62,6 +63,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
+embed_sparkle "$APP_BUNDLE" "$(dirname "$BIN_PATH")"
 
 if [[ -d "$ROOT_DIR/Resources/Tasto.icon" ]]; then
   echo "==> Compiling Icon Composer bundle (Resources/Tasto.icon -> Assets.car + Tasto.icns)..."
@@ -83,17 +85,17 @@ fi
 echo "==> [3/6] Binary architecture & linkage audit..."
 lipo -info "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
 vtool -show-build "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" | grep -E "platform|minos|sdk" || true
-NON_SYS_LIBS="$(otool -L "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/|/usr/lib/)' || true)"
+NON_SYS_LIBS="$(otool -L "$APP_BUNDLE/Contents/MacOS/${APP_NAME}" | tail -n +2 | awk '{print $1}' | grep -vE '^(/System/Library/|/usr/lib/|@rpath/Sparkle\.framework/Versions/B/Sparkle$)' || true)"
 if [[ -n "$NON_SYS_LIBS" ]]; then
   echo "Error: unexpected non-system dynamic libraries linked:" >&2
   echo "$NON_SYS_LIBS" >&2
   exit 1
 fi
-echo "OK: only Apple system frameworks/libraries linked."
+echo "OK: only Apple system libraries and the bundled Sparkle framework linked."
 
 if [[ "$UNSIGNED_LOCAL" == "true" ]]; then
   echo "==> [4/6] Ad-hoc signing (--unsigned-local dry-run; NOT for public distribution)..."
-  codesign --force --deep --sign - "$APP_BUNDLE"
+  sign_tasto_app "$APP_BUNDLE" -
 else
   SIGN_IDENTITY="${TASTO_DEVELOPER_ID:-}"
   if [[ -z "$SIGN_IDENTITY" ]]; then
@@ -110,9 +112,9 @@ else
   fi
 
   echo "==> [4/6] Signing with Developer ID + Hardened Runtime: ${SIGN_IDENTITY}..."
-  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
-  codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+  sign_tasto_app "$APP_BUNDLE" "$SIGN_IDENTITY"
 fi
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 
 echo "==> [5/6] Packaging ${DMG_PATH}..."
 WORK_DIR="$(mktemp -d "$RELEASE_DIR/installer.XXXXXX")"

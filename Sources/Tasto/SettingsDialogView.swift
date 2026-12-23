@@ -409,18 +409,17 @@ struct SettingsDialogView: View {
             }
         }
         card {
-            let hasUpdate = updater.availableVersion != nil
-            let status = updateStatus
-            row(l10n.updatesTitle, status.text, color: status.color) {
-                capsule(hasUpdate ? l10n.updatesDownloadAction : l10n.updatesCheckAction,
-                        enabled: updater.state != .checking, highlighted: hasUpdate) {
-                    if hasUpdate { updater.openDownloadPortal() }
-                    else { updater.checkNow(manual: true) }
-                }
+            row(l10n.updatesTitle, updater.versionLabel) {
+                capsule(l10n.updatesCheckAction, enabled: updater.canCheckForUpdates,
+                        action: updater.checkForUpdates)
             }
             divider
             row(l10n.updatesAutoSubtitle) {
-                toggle(l10n.updatesAutoSubtitle, $updater.autoCheckEnabled)
+                toggle(l10n.updatesAutoSubtitle, Binding(
+                    get: { updater.autoCheckEnabled },
+                    set: updater.setAutomaticChecks
+                ))
+                .disabled(!updater.isAvailable)
             }
         }
     }
@@ -429,16 +428,6 @@ struct SettingsDialogView: View {
         if launchAtLogin.requiresApproval { return l10n.launchAtLoginNeedsApproval }
         if launchAtLogin.statusError != nil { return l10n.launchAtLoginMoveToAppsHint }
         return l10n.launchAtLoginSubtitle
-    }
-
-    private var updateStatus: (text: String, color: Color) {
-        switch updater.state {
-        case .idle: ("Tasto v\(updater.currentVersion)", palette.textSecondary)
-        case .checking: (l10n.updatesChecking, palette.textSecondary)
-        case .upToDate: (l10n.updatesUpToDate, palette.accent)
-        case let .available(version, _): (l10n.updatesAvailableSubtitle(version: version), palette.accent)
-        case .failed: (l10n.updatesFailed, palette.caution)
-        }
     }
 
     // MARK: - Shortcuts

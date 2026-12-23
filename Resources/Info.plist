@@ -36,5 +36,13 @@
 	<string>Tasto uses Classic Bluetooth HID to control volume and media playback on nearby iPhone, iPad, and Android devices.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://tasto.dev/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>FDLqu1xVGa285+/IzWJHLG0+JC8jVjhsVYIwdnSc4rA=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 </dict>
 </plist>
