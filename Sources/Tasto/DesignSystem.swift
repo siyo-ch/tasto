@@ -7,6 +7,7 @@ enum TastoLayout {
     static let windowWidth: CGFloat = 344
     static let outerPadding: CGFloat = 12
     static let sectionGap: CGFloat = 12
+    static let headerControlHeight: CGFloat = 28
 
     /// Unified corner radius for all same-level top containers.
     static let sectionRadius: CGFloat = 20
@@ -910,7 +911,7 @@ struct GlassIconButton: View {
             Image(systemName: systemName)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(isActive ? palette.accent : palette.textPrimary)
-                .frame(width: 28, height: 28)
+                .frame(width: TastoLayout.headerControlHeight, height: TastoLayout.headerControlHeight)
                 .contentShape(Circle())
                 .tastoLiquidGlass(
                     in: Circle(),

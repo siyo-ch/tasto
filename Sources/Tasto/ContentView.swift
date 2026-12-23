@@ -191,40 +191,41 @@ struct RemoteDeckView: View {
     // MARK: - 1. Native Liquid Glass Toolbar Header
 
     private func headerBar(palette: TastoPalette, l10n: L10n) -> some View {
-        ZStack {
+        // The window's traffic lights occupy the leading edge. Center the brand in the
+        // remaining space so wider trailing controls cannot overlap it.
+        let windowControlsWidth: CGFloat = 78
+        return HStack(spacing: 6) {
             if surface == .window {
-                brandLockup(palette: palette)
+                Spacer(minLength: 58).frame(maxWidth: windowControlsWidth)
             }
+            brandLockup(palette: palette)
+                .frame(maxWidth: .infinity, alignment: surface == .window ? .center : .leading)
 
-            HStack(spacing: 6) {
-                if surface == .popover {
-                    brandLockup(palette: palette)
-                }
+            TastoGlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    UpdatePill(updater: coordinator.updater, palette: palette, l10n: l10n)
 
-                Spacer(minLength: 8)
+                    if isConnected, let ms = hid.lastLatencyMs {
+                        latencyPill(ms: ms, palette: palette, l10n: l10n)
+                            .transition(
+                                reduceMotion
+                                    ? .opacity
+                                    : .opacity.combined(with: .scale(scale: 0.95))
+                            )
+                    }
 
-                TastoGlassGroup(spacing: 6) {
-                    HStack(spacing: 6) {
-                        if isConnected, let ms = hid.lastLatencyMs {
-                            latencyPill(ms: ms, palette: palette, l10n: l10n)
-                                .transition(
-                                    reduceMotion
-                                        ? .opacity
-                                        : .opacity.combined(with: .scale(scale: 0.95))
-                                )
-                        }
-
-                        GlassIconButton(
-                            "slider.horizontal.3",
-                            help: l10n.showInspectorHelp
-                        ) {
-                            coordinator.openSettingsWindow()
-                        }
+                    GlassIconButton(
+                        "slider.horizontal.3",
+                        help: l10n.showInspectorHelp
+                    ) {
+                        coordinator.openSettingsWindow()
                     }
                 }
             }
-            .padding(.horizontal, TastoLayout.outerPadding)
+            .frame(minWidth: surface == .window ? windowControlsWidth : nil, alignment: .trailing)
+            .layoutPriority(1)
         }
+        .padding(.horizontal, TastoLayout.outerPadding)
         .frame(height: 44)
         .padding(.top, surface == .window ? 0 : 4)
     }
@@ -244,13 +245,13 @@ struct RemoteDeckView: View {
     /// Single-line native Liquid Glass latency capsule (never wraps in popover or window).
     private func latencyPill(ms: Double, palette: TastoPalette, l10n: L10n) -> some View {
         Text(l10n.latencyBadge(ms))
-            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .font(.system(size: 10.5, weight: .medium))
             .monospacedDigit()
             .foregroundStyle(palette.textSecondary)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 9)
-            .frame(height: 26)
+            .frame(height: TastoLayout.headerControlHeight)
             .tastoLiquidGlass(
                 in: Capsule(style: .continuous),
                 reduceTransparency: reduceTransparency,
@@ -656,7 +657,7 @@ struct RemoteDeckView: View {
     private func pairingStepRow(number: String, text: String, palette: TastoPalette) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Text(number)
-                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                .font(.system(size: 9.5, weight: .bold))
                 .monospacedDigit()
                 .foregroundStyle(palette.accent)
                 .frame(width: 16, height: 16)
@@ -959,6 +960,49 @@ struct RemoteDeckView: View {
             try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled else { return }
             highlightedCommand = nil
+        }
+    }
+}
+
+private struct UpdatePill: View {
+    @ObservedObject var updater: UpdateChecker
+    let palette: TastoPalette
+    let l10n: L10n
+
+    var body: some View {
+        if updater.shouldShowBanner, let version = updater.availableVersion {
+            let tint = Color(white: palette.isDark ? 0.94 : 0.12)
+            let ink = palette.isDark ? Color(white: 0.12) : Color.white
+            let shape = Capsule(style: .continuous)
+            Button(action: updater.installAvailableUpdate) {
+                HStack(spacing: 3) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(l10n.updateVersionLabel(version))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .foregroundStyle(ink.opacity(updater.canCheckForUpdates ? 1 : 0.55))
+                .padding(.horizontal, 9)
+                .frame(height: TastoLayout.headerControlHeight)
+                .contentShape(shape)
+                .tastoLiquidGlass(
+                    in: shape,
+                    tint: tint.opacity(0.9),
+                    interactive: updater.canCheckForUpdates,
+                    reduceTransparency: palette.reduceTransparency,
+                    fallbackColor: tint
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!updater.canCheckForUpdates)
+            .accessibilityLabel(l10n.installUpdateHelp(version: version))
+            .help(l10n.updateBannerTitle(version: version))
+            .contextMenu {
+                Button(l10n.dismissUpdate, action: updater.dismissBanner)
+            }
         }
     }
 }

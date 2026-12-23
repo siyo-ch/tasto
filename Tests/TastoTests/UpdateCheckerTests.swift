@@ -16,6 +16,13 @@ private final class TestUpdateController: UpdateControlling {
 }
 
 final class UpdateCheckerTests: XCTestCase {
+    private func isolatedDefaults() throws -> UserDefaults {
+        let suite = "com.tasto.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return defaults
+    }
+
     @MainActor
     func testXCTestDoesNotStartAnUpdater() async {
         let checker = UpdateChecker(logger: LogStore())
@@ -80,9 +87,7 @@ final class UpdateCheckerTests: XCTestCase {
 
     @MainActor
     func testMigrationPreservesOptOutWithoutOverwritingSparklePreferences() async throws {
-        let suite = "com.tasto.tests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let defaults = try isolatedDefaults()
         UpdateChecker.migrateAutomaticChecks(in: defaults)
         XCTAssertNil(defaults.object(forKey: "SUEnableAutomaticChecks"))
 
@@ -92,6 +97,98 @@ final class UpdateCheckerTests: XCTestCase {
         defaults.set(true, forKey: "SUEnableAutomaticChecks")
         UpdateChecker.migrateAutomaticChecks(in: defaults)
         XCTAssertTrue(defaults.bool(forKey: "SUEnableAutomaticChecks"))
+    }
+
+    @MainActor
+    func testBannerUsesDisplayVersionAndClearsWhenNoUpdateIsFound() async throws {
+        let defaults = try isolatedDefaults()
+        let checker = UpdateChecker(logger: LogStore(), controller: TestUpdateController(), defaults: defaults)
+
+        XCTAssertFalse(checker.shouldShowBanner)
+        checker.recordUpdate(displayVersion: " 1.2.0 ", version: "5", notes: "<p>Improved\n  controls.</p>")
+        XCTAssertTrue(checker.shouldShowBanner)
+        XCTAssertEqual(checker.availableVersion, "1.2.0")
+        XCTAssertEqual(checker.availableSummary, "Improved controls.")
+
+        checker.clearAvailableUpdate()
+        XCTAssertFalse(checker.shouldShowBanner)
+        XCTAssertNil(checker.availableVersion)
+        XCTAssertNil(checker.availableSummary)
+        checker.dismissBanner()
+        XCTAssertNil(checker.dismissedUpdateVersion)
+    }
+
+    @MainActor
+    func testBannerFallsBackToBuildAndBoundsSummary() async throws {
+        let defaults = try isolatedDefaults()
+        let checker = UpdateChecker(logger: LogStore(), controller: TestUpdateController(), defaults: defaults)
+
+        checker.recordUpdate(displayVersion: " \n", version: " 5 ", notes: String(repeating: "新", count: 140))
+        XCTAssertEqual(checker.availableVersion, "5")
+        XCTAssertEqual(checker.availableSummary?.count, 120)
+        XCTAssertEqual(checker.availableSummary?.last, "…")
+        checker.recordUpdate(displayVersion: "", version: "", notes: nil)
+        XCTAssertFalse(checker.shouldShowBanner)
+        XCTAssertNil(checker.availableSummary)
+    }
+
+    @MainActor
+    func testDismissalSurvivesRepeatedChecksAndRelaunchOnlyForThatVersion() async throws {
+        let defaults = try isolatedDefaults()
+        let first = UpdateChecker(logger: LogStore(), controller: TestUpdateController(), defaults: defaults)
+        first.recordUpdate(displayVersion: "1.2.0", version: "5", notes: nil)
+        first.dismissBanner()
+        XCTAssertEqual(first.dismissedUpdateVersion, "1.2.0")
+        XCTAssertFalse(first.shouldShowBanner)
+        first.recordUpdate(displayVersion: "1.2.0", version: "5", notes: "Revised notes")
+        XCTAssertFalse(first.shouldShowBanner)
+
+        let next = UpdateChecker(logger: LogStore(), controller: TestUpdateController(), defaults: defaults)
+        next.recordUpdate(displayVersion: "1.2.0", version: "5", notes: nil)
+        XCTAssertFalse(next.shouldShowBanner)
+        next.clearAvailableUpdate()
+        next.recordUpdate(displayVersion: "1.2.1", version: "6", notes: nil)
+        XCTAssertEqual(next.availableVersion, "1.2.1")
+        XCTAssertTrue(next.shouldShowBanner)
+    }
+
+    @MainActor
+    func testBannerForwardsToSparkleOnlyWhileVisibleAndReady() async throws {
+        let defaults = try isolatedDefaults()
+        let controller = TestUpdateController()
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: defaults)
+        checker.installAvailableUpdate()
+        XCTAssertEqual(controller.checks, 0)
+        controller.available = false
+        checker.recordUpdate(displayVersion: "1.2.0", version: "5", notes: nil)
+        checker.installAvailableUpdate()
+        XCTAssertEqual(controller.checks, 0)
+        controller.available = true
+        checker.installAvailableUpdate()
+        XCTAssertEqual(controller.checks, 1)
+        checker.dismissBanner()
+        checker.installAvailableUpdate()
+        XCTAssertEqual(controller.checks, 1)
+        checker.checkForUpdates()
+        XCTAssertEqual(controller.checks, 2)
+    }
+
+    func testBannerCopyDoesNotDuplicateVersionPrefix() {
+        XCTAssertEqual(L10n(language: .english).updateBannerTitle(version: "1.2.0"), "Tasto v1.2.0 available")
+        XCTAssertEqual(L10n(language: .chinese).updateBannerTitle(version: "v1.2.0"), "发现 Tasto v1.2.0")
+    }
+
+    func testHeaderPillShowsTheSameVersionInBothLanguages() {
+        let english = L10n(language: .english)
+        let chinese = L10n(language: .chinese)
+        for version in ["1.2.0", "v1.2.0", "V1.2.0"] {
+            XCTAssertEqual(english.updateVersionLabel(version), "v1.2.0")
+            XCTAssertEqual(chinese.updateVersionLabel(version), "v1.2.0")
+        }
+        XCTAssertEqual(english.installUpdateHelp(version: "1.2.0"), "Update to Tasto v1.2.0")
+        XCTAssertEqual(chinese.installUpdateHelp(version: "v1.2.0"), "更新到 Tasto v1.2.0")
+        XCTAssertEqual(english.dismissUpdate, "Dismiss this version")
+        XCTAssertEqual(chinese.dismissUpdate, "忽略此版本")
     }
 
     func testBundledUpdateConfiguration() throws {

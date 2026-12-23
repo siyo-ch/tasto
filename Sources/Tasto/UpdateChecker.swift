@@ -29,48 +29,67 @@ extension SPUStandardUpdaterController: UpdateControlling {
 }
 
 @MainActor
-final class UpdateChecker: ObservableObject {
-    private let controller: UpdateControlling?
+final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
+    private struct PendingUpdate {
+        let version: String
+        let summary: String?
+    }
+
+    private static let dismissedVersionKey = "tasto.dismissedUpdateVersion"
+    private let defaults: UserDefaults
+    private var controller: UpdateControlling?
     private let logger: LogStore
     let currentVersion: String
     let versionLabel: String
     @Published private(set) var canCheckForUpdates = false
     @Published private(set) var autoCheckEnabled = false
+    @Published private var pendingUpdate: PendingUpdate?
+    @Published private(set) var dismissedUpdateVersion: String?
 
     var isAvailable: Bool { controller != nil }
+    var availableVersion: String? { pendingUpdate?.version }
+    var availableSummary: String? { pendingUpdate?.summary }
+    var shouldShowBanner: Bool {
+        guard let availableVersion else { return false }
+        return availableVersion != dismissedUpdateVersion
+    }
 
     convenience init(logger: LogStore) {
+        self.init(logger: logger, controller: nil)
         let bundle = Bundle.main
         guard Self.canStart(
             bundleURL: bundle.bundleURL,
             packageType: bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String,
             environment: ProcessInfo.processInfo.environment,
             xctestLoaded: NSClassFromString("XCTestCase") != nil
-        ) else {
-            self.init(logger: logger, controller: nil)
-            return
-        }
+        ) else { return }
 
-        Self.migrateAutomaticChecks(in: .standard)
-        let controller = SPUStandardUpdaterController(
-            startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil
-        )
-        self.init(logger: logger, controller: controller)
+        Self.migrateAutomaticChecks(in: defaults)
+        attach(SPUStandardUpdaterController(
+            startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil
+        ))
     }
 
     init(
         logger: LogStore,
         controller: UpdateControlling?,
+        defaults: UserDefaults = .standard,
         currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0",
         build: String? = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     ) {
         self.logger = logger
-        self.controller = controller
+        self.defaults = defaults
+        self.dismissedUpdateVersion = defaults.string(forKey: Self.dismissedVersionKey)
         self.currentVersion = currentVersion
         self.versionLabel = "v\(currentVersion)" + (build.map { " (Build \($0))" } ?? "")
+        super.init()
+        if let controller { attach(controller) }
+    }
 
-        controller?.checkAvailability.assign(to: &$canCheckForUpdates)
-        controller?.automaticChecks.assign(to: &$autoCheckEnabled)
+    private func attach(_ controller: UpdateControlling) {
+        self.controller = controller
+        controller.checkAvailability.assign(to: &$canCheckForUpdates)
+        controller.automaticChecks.assign(to: &$autoCheckEnabled)
     }
 
     static func canStart(
@@ -97,5 +116,46 @@ final class UpdateChecker: ObservableObject {
         guard canCheckForUpdates, let controller else { return }
         logger.log(.system, "Checking for Tasto updates…")
         controller.checkNow()
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        recordUpdate(displayVersion: item.displayVersionString, version: item.versionString,
+                     notes: item.itemDescription)
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        clearAvailableUpdate()
+    }
+
+    func recordUpdate(displayVersion: String, version: String, notes: String?) {
+        let display = displayVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = display.isEmpty ? version.trimmingCharacters(in: .whitespacesAndNewlines) : display
+        guard !resolved.isEmpty else {
+            clearAvailableUpdate()
+            return
+        }
+
+        // Keep inline appcast notes as bounded plain text, without loading HTML or remote resources.
+        let text = String((notes ?? "").prefix(2048))
+            .replacingOccurrences(of: "<[^>]*>", with: " ", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        let summary = text.count > 120 ? String(text.prefix(119)) + "…" : text
+        pendingUpdate = PendingUpdate(version: resolved, summary: summary.isEmpty ? nil : summary)
+    }
+
+    func clearAvailableUpdate() {
+        pendingUpdate = nil
+    }
+
+    func dismissBanner() {
+        guard let availableVersion else { return }
+        dismissedUpdateVersion = availableVersion
+        defaults.set(availableVersion, forKey: Self.dismissedVersionKey)
+    }
+
+    func installAvailableUpdate() {
+        guard shouldShowBanner else { return }
+        checkForUpdates()
     }
 }

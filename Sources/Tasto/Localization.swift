@@ -63,11 +63,11 @@ struct L10n: Sendable {
     ) -> String {
         if connectedCount >= 2 {
             return isBroadcastActive
-                ? t("已连接 \(connectedCount) 台 · 同步控制", "\(connectedCount) Connected · Syncing All")
-                : t("已连接 \(connectedCount) 台 · 点击切换目标", "\(connectedCount) Connected · Click to Switch")
+                ? t("已连接 \(connectedCount) 台\u{2003}同步控制", "\(connectedCount) Connected\u{2003}Syncing All")
+                : t("已连接 \(connectedCount) 台\u{2003}点击切换目标", "\(connectedCount) Connected\u{2003}Click to Switch")
         }
         if connectedCount == 1 {
-            return t("我的设备 · 已连接 1 台", "My Devices · 1 Connected")
+            return t("我的设备\u{2003}已连接 1 台", "My Devices\u{2003}1 Connected")
         }
         if isAnyConnecting { return t("正在连接…", "Connecting…") }
         if !hasCheckedBluetooth { return t("正在初始化蓝牙…", "Initializing Bluetooth…") }
@@ -97,12 +97,12 @@ struct L10n: Sendable {
             if let ms = latencyMs {
                 let lat = latencyBadge(ms)
                 return isTargeted
-                    ? t("已连接 · \(lat)", "Connected · \(lat)")
-                    : t("在线 · \(lat) · 点击切换", "Online · \(lat) · Click to switch")
+                    ? t("已连接\u{2002}\(lat)", "Connected\u{2002}\(lat)")
+                    : t("在线\u{2002}\(lat)\u{2002}点击切换", "Online\u{2002}\(lat)\u{2002}Click to switch")
             }
             return isTargeted
-                ? t("Bluetooth HID · 已就绪", "Bluetooth HID · Ready")
-                : t("在线 · 点击设为目标", "Online · Click to control")
+                ? t("Bluetooth HID\u{2002}已就绪", "Bluetooth HID\u{2002}Ready")
+                : t("在线\u{2002}点击设为目标", "Online\u{2002}Click to control")
         case .connecting:
             return t("正在建立连接…", "Connecting…")
         case .failed(_, requiresAppRestart: true):
@@ -260,6 +260,23 @@ struct L10n: Sendable {
     var updatesTitle: String { t("软件更新", "Software Updates") }
     var updatesAutoSubtitle: String { t("自动检查更新", "Automatically check for updates") }
     var updatesCheckAction: String { t("检查更新…", "Check for Updates…") }
+
+    func updateVersionLabel(_ version: String) -> String {
+        let number = version.hasPrefix("v") || version.hasPrefix("V") ? version.dropFirst() : version[...]
+        return "v\(number)"
+    }
+
+    func updateBannerTitle(version: String) -> String {
+        let label = updateVersionLabel(version)
+        return t("发现 Tasto \(label)", "Tasto \(label) available")
+    }
+
+    func installUpdateHelp(version: String) -> String {
+        let label = updateVersionLabel(version)
+        return t("更新到 Tasto \(label)", "Update to Tasto \(label)")
+    }
+
+    var dismissUpdate: String { t("忽略此版本", "Dismiss this version") }
 
     var hidProfileTitle: String { t("HID 设备模式", "HID Profile") }
     var hidProfileRemote: String { t("遥控器（推荐）", "Remote (Default)") }
