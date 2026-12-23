@@ -61,7 +61,7 @@ final class UpdateChecker: ObservableObject {
     init(
         logger: LogStore,
         controller: UpdateControlling?,
-        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.2",
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.0",
         build: String? = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     ) {
         self.logger = logger
