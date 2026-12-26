@@ -8,7 +8,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-276749" alt="GPL-3.0"></a>
     <a href="Package.swift"><img src="https://img.shields.io/badge/Swift-6-e34c26" alt="Swift 6 toolchain"></a>
   </p>
-  <p>&nbsp;<a href="#quick-start">Quick Start</a>&emsp;<a href="#shortcuts">Shortcuts</a>&emsp;<a href="#how-it-works">How It Works</a>&nbsp; &nbsp;<a href="#build--test">Build</a>&nbsp;&nbsp;&nbsp;&nbsp;<a href="https://discord.gg/CfDkVnH3V2">Discord</a>&nbsp;</p>
+  <p>&nbsp;<a href="#quick-start">Quick Start</a>&emsp;<a href="#shortcuts">Shortcuts</a>&emsp;<a href="#how-it-works">How It Works</a>&nbsp; &nbsp;<a href="#build--test">Build</a>&nbsp;&nbsp;&nbsp;&nbsp;<a href="https://tasto.dev/blog">Blog</a>&nbsp;</p>
 </div>
 
 <p align="center">
@@ -63,6 +63,7 @@ Mac keyboard / volume knob
 - An active [`CGEventTap`](Sources/Tasto/GlobalHotkeyMonitor.swift) intercepts modified media keys and knob turns without changing Mac volume or focus.
 - [Classic Bluetooth](Sources/Tasto/ClassicHIDTransport.swift) uses per-device L2CAP sessions, paced queues, and [out-of-process discovery](Sources/Tasto/PairedDeviceDiscovery.swift).
 - Swift, SwiftUI, and `IOBluetooth` handle offline control. [Sparkle](https://sparkle-project.org/) checks for signed updates daily. You can turn off automatic checks or check manually in **Settings → General**.
+- Engineering write-up: [How I Bypassed Apple’s Universal Control on a Work Mac](https://tasto.dev/blog/how-i-bypassed-apples-universal-control-on-a-work-mac).
 
 ## Build & Test
 
