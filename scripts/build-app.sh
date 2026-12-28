@@ -7,11 +7,13 @@ BUILD_DIR="$ROOT_DIR/build"
 APP_BUNDLE="$BUILD_DIR/${APP_NAME}.app"
 CONFIG="${1:-debug}"
 source "$ROOT_DIR/scripts/sparkle.sh"
+source "$ROOT_DIR/scripts/distribution.sh"
+configure_distribution -c "$CONFIG"
 
 echo "==> Building SwiftPM target (${CONFIG})..."
 cd "$ROOT_DIR"
-swift build -c "$CONFIG"
-BIN_PATH="$(swift build -c "$CONFIG" --show-bin-path)/${APP_NAME}"
+swift build "${swift_args[@]}"
+BIN_PATH="$(swift build "${swift_args[@]}" --show-bin-path)/${APP_NAME}"
 
 if [[ ! -f "$BIN_PATH" ]]; then
   echo "Error: compiled binary not found at $BIN_PATH" >&2
@@ -26,7 +28,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${APP_NAME}"
-cp "$ROOT_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+stage_distribution_plist "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/Resources/en.lproj" "$APP_BUNDLE/Contents/Resources/zh-Hans.lproj"
 if [[ -d "$ROOT_DIR/Resources/Tasto.icon" ]]; then
   echo "==> Compiling Icon Composer bundle (Resources/Tasto.icon -> Assets.car + Tasto.icns)..."

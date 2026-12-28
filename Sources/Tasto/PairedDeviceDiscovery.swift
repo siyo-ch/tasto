@@ -32,6 +32,8 @@ enum TastoEntry {
             }
             try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(names))
         default:
+            // Read the previous installation before SwiftUI, shortcuts or Sparkle can write defaults.
+            LegacyMigration.run()
             TastoApp.main()
         }
     }

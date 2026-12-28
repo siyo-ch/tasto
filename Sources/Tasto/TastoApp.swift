@@ -9,9 +9,10 @@ final class TastoCoordinator: ObservableObject {
     let hud = FloatingHUDController()
     let launchAtLogin: LaunchAtLoginController
     let updater: UpdateChecker
+    let license: LicenseManager
 
     lazy var hotkeys: GlobalHotkeyMonitor = {
-        let monitor = GlobalHotkeyMonitor(logger: logger, onCycle: { [weak self] in
+        let monitor = GlobalHotkeyMonitor(logger: logger, access: license.access, onCycle: { [weak self] in
             self?.cycleTargetDevice()
         }) { [weak self] cmd in
             self?.send(cmd, source: .hotkey)
@@ -27,8 +28,24 @@ final class TastoCoordinator: ObservableObject {
     }()
 
     @Published var selectedSettingsTab: SettingsTab = .general
+    @Published var showingActivation = false
     private let settingsWindowController = SettingsWindowController()
     weak var menuBarAnchor: NSView?
+
+    func presentActivation() {
+        guard license.status.canActivate else { return }
+        hotkeys.cancelRecording()
+        showingActivation = true
+    }
+
+    func openLicenseSettings() {
+        let expired = license.status == .trialExpired
+        hotkeys.cancelRecording()
+        openSettingsWindow(tab: .general)
+        if expired {
+            DispatchQueue.main.async { [weak self] in self?.presentActivation() }
+        }
+    }
 
     func openSettingsWindow(tab: SettingsTab? = nil) {
         if let tab { selectedSettingsTab = tab }
@@ -184,11 +201,13 @@ final class TastoCoordinator: ObservableObject {
     // MARK: - Lifecycle
 
     init() {
+        let license = LicenseManager()
+        self.license = license
         let logStore = LogStore()
         self.logger = logStore
-        self.hid = ClassicHIDTransport(logger: logStore)
+        self.hid = ClassicHIDTransport(logger: logStore, license: license)
         self.launchAtLogin = LaunchAtLoginController(logger: logStore)
-        self.updater = UpdateChecker(logger: logStore)
+        self.updater = UpdateChecker(logger: logStore, status: license.status)
 
         if let savedPref = UserDefaults.standard.string(forKey: Self.preferredDeviceDefaultsKey) {
             self.selectedTargetAddress = PairedClassicDevice.normalizeAddress(savedPref)
@@ -210,6 +229,16 @@ final class TastoCoordinator: ObservableObject {
         } else {
             self.hasCompletedOnboarding = UserDefaults.standard.bool(forKey: Self.onboardingCompletedDefaultsKey)
         }
+
+        license.$status.dropFirst()
+            .sink { [weak self] status in
+                self?.updater.configure(for: status)
+                if status == .trialExpired {
+                    self?.pendingHotkeyCommand = nil
+                    self?.hotkeys.cancelRecording()
+                }
+            }
+            .store(in: &cancellables)
 
         syncPreferredHydrationAddresses()
         logStore.log(.system, "Tasto initialized (Multi-Device Classic BT HID ready).")
@@ -333,6 +362,11 @@ final class TastoCoordinator: ObservableObject {
     }
 
     func send(_ command: MediaCommand, source: CommandSource = .ui) {
+        guard license.access.allows() else {
+            pendingHotkeyCommand = nil
+            license.refresh()
+            return
+        }
         let targets = effectiveTargetAddresses
         if !targets.isEmpty {
             let delivered = hid.send(command, to: targets)
@@ -474,6 +508,7 @@ struct TastoApp: App {
             RemoteDeckView(
                 surface: .window,
                 coordinator: coordinator,
+                license: coordinator.license,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
                 launchAtLogin: coordinator.launchAtLogin
@@ -491,6 +526,7 @@ struct TastoApp: App {
             RemoteDeckView(
                 surface: .popover,
                 coordinator: coordinator,
+                license: coordinator.license,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
                 launchAtLogin: coordinator.launchAtLogin

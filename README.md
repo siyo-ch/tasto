@@ -21,6 +21,10 @@
 
 ## Quick Start
 
+The [official Apple-notarized app](https://tasto.dev/#pricing) is free for **5 days of actual use**. Only days when you successfully send a remote command count. A **$5.99 one-time purchase** unlocks up to three personal Macs. Activate once on each Mac, then use it offline. To move a seat, deactivate the old Mac in **Settings → General → License**.
+
+The [GPL-3.0](LICENSE) source build has no trial limit and does not check the official update feed by default.
+
 > **Already paired?** Forget the device on both ends first, then re-pair while Tasto is running.
 
 1. Open Tasto, grant **Bluetooth** and **Accessibility** access, and keep **System Settings → Bluetooth** open.
@@ -62,7 +66,7 @@ Mac keyboard / volume knob
 - [Pure Consumer Control](Sources/Tasto/Models.swift) (`0x0C`, CoD `0x00250C`) keeps the iOS keyboard visible.
 - An active [`CGEventTap`](Sources/Tasto/GlobalHotkeyMonitor.swift) intercepts modified media keys and knob turns without changing Mac volume or focus.
 - [Classic Bluetooth](Sources/Tasto/ClassicHIDTransport.swift) uses per-device L2CAP sessions, paced queues, and [out-of-process discovery](Sources/Tasto/PairedDeviceDiscovery.swift).
-- Swift, SwiftUI, and `IOBluetooth` handle offline control. [Sparkle](https://sparkle-project.org/) checks for signed updates daily. You can turn off automatic checks or check manually in **Settings → General**.
+- Swift, SwiftUI, and `IOBluetooth` handle offline control. In the official app, [Sparkle](https://sparkle-project.org/) checks for signed updates automatically only for activated Macs and early supporters. You can check manually in **Settings → General**.
 - Engineering write-up: [How I Bypassed Apple’s Universal Control on a Work Mac](https://tasto.dev/blog/how-i-bypassed-apples-universal-control-on-a-work-mac).
 
 ## Build & Test

@@ -135,6 +135,7 @@ final class GlobalHotkeyMonitor: ObservableObject {
     }
 
     private let defaults: UserDefaults
+    private let access: CommandAccess
     private let checkAccessibility: () -> Bool
     private let logger: LogStore
     private let onCycle: @MainActor () -> Void
@@ -179,11 +180,14 @@ final class GlobalHotkeyMonitor: ObservableObject {
         let log: (String) -> Void
         let liveFlags: () -> CGEventFlags
         let liveKeyState: (CGKeyCode) -> Bool
+        let access: CommandAccess
 
         init(handler: @escaping (MediaCommand, Bool) -> Void, log: @escaping (String) -> Void,
+             access: CommandAccess = CommandAccess(),
              cycle: @escaping () -> Void = {},
              liveFlags: @escaping () -> CGEventFlags = GlobalHotkeyMonitor.liveModifierFlags,
              liveKeyState: @escaping (CGKeyCode) -> Bool = { _ in true }) {
+            self.access = access
             self.cycle = cycle
             self.handler = handler
             self.log = log
@@ -270,6 +274,10 @@ final class GlobalHotkeyMonitor: ObservableObject {
         /// Only claim a release if its corresponding press was consumed, even across edits.
         func handle(_ trigger: ShortcutTrigger, isDown: Bool, isRepeat: Bool,
                     flags: CGEventFlags, at timestamp: CGEventTimestamp) -> Bool {
+            guard access.allows() else {
+                resetTap()
+                return false
+            }
             if !isDown {
                 if held?.binding.trigger == trigger { cancelHoldRepeat(reason: "keyUp") }
                 captured.remove(trigger)
@@ -360,6 +368,10 @@ final class GlobalHotkeyMonitor: ObservableObject {
                     timer.invalidate()
                     return
                 }
+                guard self.access.allows() else {
+                    self.resetTap()
+                    return
+                }
                 if case .virtualKey(let code) = held.binding.trigger, !self.liveKeyState(code) {
                     self.cancelHoldRepeat(reason: "live keyState released")
                     return
@@ -397,6 +409,7 @@ final class GlobalHotkeyMonitor: ObservableObject {
             log: { [weak logger] message in
                 logger?.logAsync(.hotkey, message)
             },
+            access: access,
             cycle: { [weak self] in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.tapGeneration == generation else { return }
@@ -419,9 +432,11 @@ final class GlobalHotkeyMonitor: ObservableObject {
     }
 
     init(logger: LogStore, defaults: UserDefaults = .standard,
+         access: CommandAccess = CommandAccess(),
          checkAccessibility: @escaping () -> Bool = AXIsProcessTrusted,
          onCycle: @escaping @MainActor () -> Void, onCommand: @escaping @MainActor (MediaCommand) -> Void) {
         self.defaults = defaults
+        self.access = access
         self.checkAccessibility = checkAccessibility
         self.shortcuts = ShortcutTable.load(from: defaults)
         self.logger = logger

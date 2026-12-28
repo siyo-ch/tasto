@@ -42,7 +42,11 @@ final class UpdateCheckerTests: XCTestCase {
                 environment: testKey.map { [$0: "test"] } ?? [:], xctestLoaded: loaded
             )
         }
+        #if TASTO_LICENSE_ENFORCED
         XCTAssertTrue(canStart(app))
+        #else
+        XCTAssertFalse(canStart(app))
+        #endif
         XCTAssertFalse(canStart(app, type: nil))
         XCTAssertFalse(canStart(app, type: "BNDL"))
         XCTAssertFalse(canStart(URL(fileURLWithPath: "/tmp/Tasto")))
@@ -50,6 +54,58 @@ final class UpdateCheckerTests: XCTestCase {
         XCTAssertFalse(canStart(app, loaded: true))
         for key in ["XCTestConfigurationFilePath", "XCTestSessionIdentifier", "XCTestBundlePath"] {
             XCTAssertFalse(canStart(app, testKey: key))
+        }
+    }
+
+    @MainActor
+    func testTrialNeverStartsSparkleUntilManualClickAndBlocksScheduledRequests() async throws {
+        for status: LicenseStatus in [.trial(remaining: 5, lastDay: false), .trial(remaining: 3, lastDay: false),
+                                     .trial(remaining: 1, lastDay: true), .trialExpired] {
+            let controller = TestUpdateController()
+            var starts = 0
+            let checker = UpdateChecker(logger: LogStore(), controller: nil, makeController: { _ in
+                starts += 1
+                return controller
+            }, defaults: try isolatedDefaults())
+            checker.configure(for: status)
+            XCTAssertTrue(checker.responds(to: NSSelectorFromString("updater:mayPerformUpdateCheck:error:")))
+            XCTAssertEqual(starts, 0)
+            XCTAssertFalse(checker.autoCheckEnabled)
+            XCTAssertFalse(checker.permits(.updatesInBackground))
+            XCTAssertFalse(checker.permits(.updateInformation))
+            XCTAssertEqual(checker.permits(.updates), Distribution.official)
+            checker.checkForUpdates()
+            XCTAssertEqual(starts, Distribution.official ? 1 : 0)
+            XCTAssertEqual(controller.checks, Distribution.official ? 1 : 0)
+            XCTAssertFalse(checker.permits(.updatesInBackground))
+            XCTAssertFalse(checker.permits(.updateInformation))
+            checker.setAutomaticChecks(false)
+            XCTAssertTrue(controller.automatic, "Preserve the saved update preference")
+        }
+    }
+
+    @MainActor
+    func testOnlyPaidAndLegacyOfficialBuildsScheduleChecksAndDeactivationStopsThem() async throws {
+        for status: LicenseStatus in [.legacyComplimentary, .activated(maskedKey: "…")] {
+            let controller = TestUpdateController()
+            var starts = 0
+            let checker = UpdateChecker(logger: LogStore(), controller: nil, makeController: { _ in
+                starts += 1
+                return controller
+            }, defaults: try isolatedDefaults())
+            checker.configure(for: status)
+            XCTAssertEqual(starts, Distribution.official ? 1 : 0)
+            XCTAssertEqual(checker.permits(.updatesInBackground), Distribution.official)
+            XCTAssertEqual(checker.autoCheckEnabled, Distribution.official)
+            checker.configure(for: .trialExpired)
+            XCTAssertFalse(checker.permits(.updatesInBackground))
+            XCTAssertFalse(checker.autoCheckEnabled)
+            checker.configure(for: status)
+            XCTAssertEqual(starts, Distribution.official ? 1 : 0)
+            checker.configure(for: .openSourceBuild)
+            XCTAssertFalse(checker.canCheckForUpdates)
+            checker.checkForUpdates()
+            XCTAssertEqual(controller.checks, 0)
         }
     }
 

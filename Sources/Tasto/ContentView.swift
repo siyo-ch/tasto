@@ -10,13 +10,14 @@ struct GlobalShortcutToggle: View {
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     let title: String
     let palette: TastoPalette
+    var paused = false
     @Environment(\.locale) private var locale
     @State private var showAccessHelp = false
 
     var body: some View {
         let l10n = L10n(locale: locale)
         Toggle(title, isOn: Binding(
-            get: { hotkeys.status == .active },
+            get: { !paused && hotkeys.status == .active },
             set: { enabled in
                 hotkeys.setShortcutsEnabled(enabled)
                 showAccessHelp = enabled && hotkeys.status == .permissionRequired
@@ -26,7 +27,8 @@ struct GlobalShortcutToggle: View {
         .toggleStyle(.switch)
         .controlSize(.small)
         .tint(palette.accentTint)
-        .accessibilityHint(l10n.hotkeyStatus(hotkeys.status))
+        .disabled(paused)
+        .accessibilityHint(paused ? l10n.shortcutsPaused : l10n.hotkeyStatus(hotkeys.status))
         .onChange(of: hotkeys.isAccessibilityTrusted) { _, trusted in
             if trusted { showAccessHelp = false }
         }
@@ -82,6 +84,7 @@ private struct MenuBarWindowAnchor: NSViewRepresentable {
 struct RemoteDeckView: View {
     let surface: RemoteSurface
     @ObservedObject var coordinator: TastoCoordinator
+    @ObservedObject var license: LicenseManager
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     @ObservedObject var launchAtLogin: LaunchAtLoginController
@@ -101,6 +104,8 @@ struct RemoteDeckView: View {
         hid.isReadyToSend
     }
 
+    private var canSend: Bool { isConnected && license.status != .trialExpired }
+
     var body: some View {
         let palette = TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
         let l10n = L10n(locale: locale)
@@ -110,6 +115,17 @@ struct RemoteDeckView: View {
             headerBar(palette: palette, l10n: l10n)
 
             VStack(spacing: TastoLayout.sectionGap) {
+                if license.status == .trialExpired {
+                    HStack(spacing: 8) {
+                        Text(l10n.trialEnded)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.textPrimary)
+                        Spacer(minLength: 0)
+                        Button(l10n.unlock, action: coordinator.openLicenseSettings)
+                            .buttonStyle(LicenseButtonStyle(palette: palette))
+                    }
+                    .padding(.horizontal, 6)
+                }
                 deviceStageCard(palette: palette, l10n: l10n)
                 remoteDeckTray(palette: palette, l10n: l10n)
                 hotkeyDockCard(palette: palette, l10n: l10n)
@@ -152,6 +168,7 @@ struct RemoteDeckView: View {
             }
         }
         .onAppear {
+            license.refresh()
             hotkeys.refreshStatus()
             hid.refreshPairedDevices()
             launchAtLogin.refresh()
@@ -203,7 +220,8 @@ struct RemoteDeckView: View {
 
             TastoGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
-                    UpdatePill(updater: coordinator.updater, palette: palette, l10n: l10n)
+                    UpdatePill(updater: coordinator.updater, status: license.status,
+                               openLicense: coordinator.openLicenseSettings, palette: palette, l10n: l10n)
 
                     if isConnected, let ms = hid.lastLatencyMs {
                         latencyPill(ms: ms, palette: palette, l10n: l10n)
@@ -752,7 +770,7 @@ struct RemoteDeckView: View {
                             symbolName: MediaCommand.volumeDown.symbolName,
                             label: l10n.commandLabel(.volumeDown),
                             accessibilityTitle: l10n.commandHUDTitle(.volumeDown),
-                            isEnabled: isConnected,
+                            isEnabled: canSend,
                             isHighlighted: highlightedCommand == .volumeDown,
                             highlightTint: palette.volumeDown,
                             repeatOnHold: true
@@ -764,7 +782,7 @@ struct RemoteDeckView: View {
                             symbolName: MediaCommand.mute.symbolName,
                             label: l10n.commandLabel(.mute),
                             accessibilityTitle: l10n.commandHUDTitle(.mute),
-                            isEnabled: isConnected,
+                            isEnabled: canSend,
                             isHighlighted: highlightedCommand == .mute,
                             highlightTint: palette.destructive
                         ) {
@@ -776,7 +794,7 @@ struct RemoteDeckView: View {
                             symbolName: MediaCommand.volumeUp.symbolName,
                             label: l10n.commandLabel(.volumeUp),
                             accessibilityTitle: l10n.commandHUDTitle(.volumeUp),
-                            isEnabled: isConnected,
+                            isEnabled: canSend,
                             isHighlighted: highlightedCommand == .volumeUp,
                             repeatOnHold: true
                         ) {
@@ -790,7 +808,7 @@ struct RemoteDeckView: View {
                         LiquidGlassDeckKey(
                             symbolName: MediaCommand.previousTrack.symbolName,
                             accessibilityTitle: l10n.commandHUDTitle(.previousTrack),
-                            isEnabled: isConnected,
+                            isEnabled: canSend,
                             isHighlighted: highlightedCommand == .previousTrack
                         ) {
                             coordinator.send(.previousTrack, source: .ui)
@@ -800,7 +818,7 @@ struct RemoteDeckView: View {
                         LiquidGlassDeckKey(
                             symbolName: MediaCommand.playPause.symbolName,
                             accessibilityTitle: l10n.commandHUDTitle(.playPause),
-                            isEnabled: isConnected,
+                            isEnabled: canSend,
                             isHighlighted: highlightedCommand == .playPause,
                             isEmphasized: true
                         ) {
@@ -810,7 +828,7 @@ struct RemoteDeckView: View {
                         LiquidGlassDeckKey(
                             symbolName: MediaCommand.nextTrack.symbolName,
                             accessibilityTitle: l10n.commandHUDTitle(.nextTrack),
-                            isEnabled: isConnected,
+                            isEnabled: canSend,
                             isHighlighted: highlightedCommand == .nextTrack
                         ) {
                             coordinator.send(.nextTrack, source: .ui)
@@ -851,7 +869,7 @@ struct RemoteDeckView: View {
                             accessibilityLabelText: l10n.hotkeyModifierHelp
                         ) {
                             HStack(spacing: 3) {
-                                let active = status == .active
+                                let active = status == .active && license.status != .trialExpired
                                 if let preset = hotkeys.shortcuts.volumePreset {
                                     ForEach(preset.symbols, id: \.self) { sym in
                                         KeycapBadge(sym, isAccent: active, interactive: true)
@@ -886,18 +904,19 @@ struct RemoteDeckView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    Text(l10n.hotkeyStatus(status))
+                    Text(license.status == .trialExpired ? l10n.shortcutsPaused : l10n.hotkeyStatus(status))
                         .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(palette.hotkeyStatusColor(status))
+                        .foregroundStyle(license.status == .trialExpired ? palette.textSecondary : palette.hotkeyStatusColor(status))
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                GlobalShortcutToggle(hotkeys: hotkeys, title: l10n.hotkeyTitle, palette: palette)
+                GlobalShortcutToggle(hotkeys: hotkeys, title: l10n.hotkeyTitle, palette: palette,
+                                     paused: license.status == .trialExpired)
             }
             .padding(TastoLayout.cardPadding)
 
-            if status == .permissionRequired || status == .unavailable {
+            if license.status != .trialExpired && (status == .permissionRequired || status == .unavailable) {
                 Rectangle()
                     .fill(palette.divider)
                     .frame(height: 0.5)
@@ -966,6 +985,8 @@ struct RemoteDeckView: View {
 
 private struct UpdatePill: View {
     @ObservedObject var updater: UpdateChecker
+    let status: LicenseStatus
+    let openLicense: () -> Void
     let palette: TastoPalette
     let l10n: L10n
 
@@ -1003,6 +1024,21 @@ private struct UpdatePill: View {
             .contextMenu {
                 Button(l10n.dismissUpdate, action: updater.dismissBanner)
             }
+        } else if case .trial(let remaining, let lastDay) = status {
+            Button(action: openLicense) {
+                Text(l10n.trialBadge(remaining: remaining, lastDay: lastDay))
+                    .font(.system(size: 11, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(palette.accent)
+                    .lineLimit(1)
+                    .padding(.horizontal, 9)
+                    .frame(height: TastoLayout.headerControlHeight)
+                    .background(palette.accentSoftFill, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .help(l10n.licenseState(status))
+            .accessibilityLabel(l10n.licenseTitle + " " + l10n.licenseState(status))
         }
     }
 }

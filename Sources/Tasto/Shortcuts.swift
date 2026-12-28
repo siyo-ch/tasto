@@ -157,11 +157,15 @@ struct ShortcutTable: Codable, Equatable {
         return preset
     }
 
+    static func decode(_ data: Data) -> Self? {
+        guard let table = try? JSONDecoder().decode(Self.self, from: data),
+              table.bindings.values.allSatisfy(\.isValid),
+              Set(table.bindings.values).count == table.bindings.count else { return nil }
+        return table
+    }
+
     static func load(from defaults: UserDefaults = .standard) -> Self {
-        if let data = defaults.data(forKey: bindingsKey),
-           let table = try? JSONDecoder().decode(Self.self, from: data),
-           table.bindings.values.allSatisfy(\.isValid),
-           Set(table.bindings.values).count == table.bindings.count {
+        if let data = defaults.data(forKey: bindingsKey), let table = decode(data) {
             return table
         }
         let preset = defaults.string(forKey: modifierKey).flatMap(HotkeyModifier.init(rawValue:))

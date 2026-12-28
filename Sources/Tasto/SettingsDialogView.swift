@@ -13,6 +13,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if hostingView == nil, let container = window.contentView {
             let rootView = SettingsDialogView(
                 coordinator: coordinator,
+                license: coordinator.license,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
                 logger: coordinator.logger,
@@ -109,6 +110,7 @@ enum SettingsTab: Hashable, CaseIterable {
 
 struct SettingsDialogView: View {
     @ObservedObject var coordinator: TastoCoordinator
+    @ObservedObject var license: LicenseManager
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     @ObservedObject var logger: LogStore
@@ -124,6 +126,7 @@ struct SettingsDialogView: View {
     @State private var copiedLogsRecently = false
     @State private var awaitingManualRefresh = false
     @State private var feedback: ChipFeedbackKind?
+    @State private var deactivationError: LicenseFailure?
 
     private var tab: SettingsTab { coordinator.selectedSettingsTab }
     private var l10n: L10n { L10n(locale: locale) }
@@ -167,7 +170,11 @@ struct SettingsDialogView: View {
         .foregroundStyle(palette.textPrimary)
         .background(palette.windowTint.ignoresSafeArea().allowsHitTesting(false))
         .background(SettingsWindowBridge(hotkeys: hotkeys).allowsHitTesting(false))
+        .sheet(isPresented: $coordinator.showingActivation) {
+            ActivationSheet(license: license)
+        }
         .onAppear {
+            license.refresh()
             hotkeys.refreshStatus()
             launchAtLogin.refresh()
         }
@@ -408,20 +415,81 @@ struct SettingsDialogView: View {
                 toggle(l10n.hudSettingTitle, $coordinator.showHUD)
             }
         }
+        card { licenseCard }
         card {
-            row(l10n.updatesTitle, updater.versionLabel) {
-                capsule(l10n.updatesCheckAction, enabled: updater.canCheckForUpdates,
-                        action: updater.checkForUpdates)
-            }
-            divider
-            row(l10n.updatesAutoSubtitle) {
-                toggle(l10n.updatesAutoSubtitle, Binding(
-                    get: { updater.autoCheckEnabled },
-                    set: updater.setAutomaticChecks
-                ))
-                .disabled(!updater.isAvailable)
+            if license.status.permitsAutomaticUpdates {
+                row(l10n.updatesTitle, updater.versionLabel) {
+                    capsule(l10n.updatesCheckAction, enabled: updater.canCheckForUpdates,
+                            action: updater.checkForUpdates)
+                }
+                divider
+                row(l10n.updatesAutoSubtitle) {
+                    toggle(l10n.updatesAutoSubtitle, Binding(
+                        get: { updater.autoCheckEnabled },
+                        set: updater.setAutomaticChecks
+                    ))
+                    .disabled(!updater.isAvailable)
+                }
+            } else if license.status == .openSourceBuild {
+                row(l10n.updatesTitle, l10n.sourceUpdates) {
+                    Text(updater.versionLabel)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.textSecondary)
+                }
+            } else {
+                row(l10n.updatesTitle, l10n.trialUpdates) {
+                    capsule(l10n.updatesCheckAction, enabled: updater.canCheckForUpdates,
+                            action: updater.checkForUpdates)
+                }
             }
         }
+    }
+
+    private var licenseCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 12) {
+                Text(l10n.licenseTitle)
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 0)
+                Text(l10n.licenseState(license.status))
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(license.status == .trialExpired ? palette.textPrimary : palette.accent)
+            }
+            if case .trial = license.status {
+                Text(l10n.trialHint)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if license.status.canActivate || license.status.isActivated {
+                Text(license.configurationMissing ? l10n.licenseError(.configuration) : l10n.licenseTerms)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if license.status.canActivate {
+                HStack(spacing: 14) {
+                    Button(l10n.enterKey, action: coordinator.presentActivation)
+                        .buttonStyle(LicenseButtonStyle(palette: palette))
+                    BuyLicenseLink(palette: palette)
+                }
+            } else if license.status.isActivated {
+                capsule(license.busy ? l10n.deactivating : l10n.deactivate, enabled: !license.busy) {
+                    deactivationError = nil
+                    Task {
+                        do { try await license.deactivate() }
+                        catch { deactivationError = error as? LicenseFailure ?? .service }
+                    }
+                }
+                if let deactivationError {
+                    Text(l10n.licenseError(deactivationError))
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(palette.destructive)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.vertical, 13)
     }
 
     private var loginSubtitle: String {
@@ -440,14 +508,16 @@ struct SettingsDialogView: View {
     @ViewBuilder private var shortcuts: some View {
         let status = hotkeys.status
         card {
-            row(l10n.enableShortcuts, l10n.hotkeyStatus(status), color: palette.hotkeyStatusColor(status)) {
-                if status == .permissionRequired {
+            row(l10n.enableShortcuts, license.status == .trialExpired ? l10n.shortcutsPaused : l10n.hotkeyStatus(status),
+                color: license.status == .trialExpired ? palette.textSecondary : palette.hotkeyStatusColor(status)) {
+                if license.status != .trialExpired && status == .permissionRequired {
                     capsule(hotkeys.hasRequestedAccess ? l10n.showInspectorHelp : l10n.accessibilityGrant,
                             action: hotkeys.requestShortcutAccess)
                 }
-                GlobalShortcutToggle(hotkeys: hotkeys, title: l10n.enableShortcuts, palette: palette)
+                GlobalShortcutToggle(hotkeys: hotkeys, title: l10n.enableShortcuts, palette: palette,
+                                     paused: license.status == .trialExpired)
             }
-            if status == .permissionRequired || status == .unavailable {
+            if license.status != .trialExpired && (status == .permissionRequired || status == .unavailable) {
                 ShortcutActivationHelp(hotkeys: hotkeys)
                     .font(.system(size: 11.5))
                     .foregroundStyle(palette.textSecondary)
@@ -532,6 +602,7 @@ struct SettingsDialogView: View {
                 )
             }
             .buttonStyle(.plain)
+            .disabled(license.status == .trialExpired)
             .accessibilityLabel(title + " " + (recording ? l10n.pressKeys : binding?.compactLabel ?? l10n.recordShortcut))
 
             ZStack {
@@ -575,7 +646,7 @@ struct SettingsDialogView: View {
                 HStack(spacing: 8) {
                     capsule(feedback == .keyboard ? l10n.chipSoftKeyboardSent : l10n.chipSoftKeyboard,
                             symbol: feedback == .keyboard ? "checkmark" : "keyboard.chevron.compact.down",
-                            enabled: hid.isReadyToSend, highlighted: feedback == .keyboard) {
+                            enabled: hid.isReadyToSend && license.status != .trialExpired, highlighted: feedback == .keyboard) {
                         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
                         logger.log(.system, "Requested software keyboard toggle")
                         coordinator.send(.ejectKeyboardToggle, source: .ui)

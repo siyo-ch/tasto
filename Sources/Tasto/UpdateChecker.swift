@@ -38,15 +38,20 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
     private static let dismissedVersionKey = "tasto.dismissedUpdateVersion"
     private let defaults: UserDefaults
     private var controller: UpdateControlling?
+    private let makeController: ((UpdateChecker) -> UpdateControlling)?
+    private enum Mode { case disabled, manualOnly, automatic }
+    @Published private var mode = Mode.automatic
     private let logger: LogStore
     let currentVersion: String
     let versionLabel: String
-    @Published private(set) var canCheckForUpdates = false
-    @Published private(set) var autoCheckEnabled = false
+    @Published private var controllerReady = false
+    @Published private var automaticPreference = false
     @Published private var pendingUpdate: PendingUpdate?
     @Published private(set) var dismissedUpdateVersion: String?
 
-    var isAvailable: Bool { controller != nil }
+    var isAvailable: Bool { mode != .disabled && (controller != nil || makeController != nil) }
+    var canCheckForUpdates: Bool { isAvailable && (controller == nil || controllerReady) }
+    var autoCheckEnabled: Bool { mode == .automatic && automaticPreference }
     var availableVersion: String? { pendingUpdate?.version }
     var availableSummary: String? { pendingUpdate?.summary }
     var shouldShowBanner: Bool {
@@ -54,29 +59,46 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
         return availableVersion != dismissedUpdateVersion
     }
 
-    convenience init(logger: LogStore) {
-        self.init(logger: logger, controller: nil)
+    convenience init(logger: LogStore, status: LicenseStatus = .openSourceBuild) {
         let bundle = Bundle.main
-        guard Self.canStart(
+        let supported = Self.canStart(
             bundleURL: bundle.bundleURL,
             packageType: bundle.object(forInfoDictionaryKey: "CFBundlePackageType") as? String,
             environment: ProcessInfo.processInfo.environment,
             xctestLoaded: NSClassFromString("XCTestCase") != nil
-        ) else { return }
+        )
+        self.init(logger: logger, controller: nil, makeController: supported ? { delegate in
+            SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: delegate, userDriverDelegate: nil)
+        } : nil)
+        configure(for: status)
+    }
 
+    func configure(for status: LicenseStatus) {
+        guard Distribution.official, status != .openSourceBuild else {
+            mode = .disabled
+            clearAvailableUpdate()
+            return
+        }
+        // No Sparkle instance is created on trial launch, including after the last day.
+        mode = status.permitsAutomaticUpdates ? .automatic : .manualOnly
+        if mode == .automatic { startIfNeeded() }
+    }
+
+    private func startIfNeeded() {
+        guard controller == nil, let makeController else { return }
         Self.migrateAutomaticChecks(in: defaults)
-        attach(SPUStandardUpdaterController(
-            startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil
-        ))
+        attach(makeController(self))
     }
 
     init(
         logger: LogStore,
         controller: UpdateControlling?,
+        makeController: ((UpdateChecker) -> UpdateControlling)? = nil,
         defaults: UserDefaults = .standard,
         currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.1",
         build: String? = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     ) {
+        self.makeController = makeController
         self.logger = logger
         self.defaults = defaults
         self.dismissedUpdateVersion = defaults.string(forKey: Self.dismissedVersionKey)
@@ -88,17 +110,24 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     private func attach(_ controller: UpdateControlling) {
         self.controller = controller
-        controller.checkAvailability.assign(to: &$canCheckForUpdates)
-        controller.automaticChecks.assign(to: &$autoCheckEnabled)
+        controller.checkAvailability.assign(to: &$controllerReady)
+        controller.automaticChecks.assign(to: &$automaticPreference)
     }
 
     static func canStart(
         bundleURL: URL, packageType: String?, environment: [String: String], xctestLoaded: Bool
     ) -> Bool {
-        bundleURL.pathExtension == "app" && packageType == "APPL" && !xctestLoaded
-            && environment["XCTestConfigurationFilePath"] == nil
-            && environment["XCTestBundlePath"] == nil
-            && environment["XCTestSessionIdentifier"] == nil
+        Distribution.official && bundleURL.pathExtension == "app" && packageType == "APPL"
+            && !Distribution.isTestHost(environment, xctestLoaded: xctestLoaded)
+    }
+
+    // After a manual check or deactivation the same Sparkle scheduler can still be alive.
+    func permits(_ check: SPUUpdateCheck) -> Bool {
+        mode == .automatic || (mode == .manualOnly && check == .updates)
+    }
+
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        guard permits(updateCheck) else { throw CocoaError(.userCancelled) }
     }
 
     // Preserve an explicit preference from the old checker before Sparkle starts its scheduler.
@@ -109,16 +138,20 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
     }
 
     func setAutomaticChecks(_ enabled: Bool) {
+        guard mode == .automatic else { return }
         controller?.setAutomaticChecks(enabled)
     }
 
     func checkForUpdates() {
-        guard canCheckForUpdates, let controller else { return }
+        guard canCheckForUpdates else { return }
+        startIfNeeded()
+        guard controllerReady, let controller else { return }
         logger.log(.system, "Checking for Tasto updates…")
         controller.checkNow()
     }
 
     func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        guard mode != .disabled else { return }
         recordUpdate(displayVersion: item.displayVersionString, version: item.versionString,
                      notes: item.itemDescription)
     }

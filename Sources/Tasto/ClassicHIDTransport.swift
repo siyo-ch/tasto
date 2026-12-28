@@ -2,6 +2,27 @@ import Foundation
 import AppKit
 @preconcurrency import IOBluetooth
 
+enum HIDReportKind {
+    case press(MediaCommand), release(MediaCommand), protocolReply(String)
+
+    var label: String {
+        switch self {
+        case .press(let command): "PRESS \(command.rawValue)"
+        case .release(let command): "RELEASE \(command.rawValue)"
+        case .protocolReply(let label): label
+        }
+    }
+
+    var isPress: Bool {
+        if case .press = self { return true }
+        return false
+    }
+
+    func recordsUse(result: IOReturn) -> Bool {
+        isPress && result == kIOReturnSuccess
+    }
+}
+
 @MainActor
 final class ClassicHIDTransport: NSObject, ObservableObject {
     @Published private(set) var requiresAppRestart = false
@@ -175,6 +196,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     }
 
     private let logger: LogStore
+    private let license: LicenseManager
     private let sanitizer: any ClassicBluetoothSanitizing
     private var delayedBLECleanup: DispatchWorkItem?
     private var lifecycle = HIDServiceLifecycleState()
@@ -200,7 +222,9 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
     /// Concurrent multi-device Classic HID sessions keyed by normalized Bluetooth address.
     private var sessions: [String: HIDSession] = [:]
 
-    init(logger: LogStore, sanitizer: any ClassicBluetoothSanitizing = LiveClassicBluetoothSanitizer()) {
+    init(logger: LogStore, license: LicenseManager,
+         sanitizer: any ClassicBluetoothSanitizing = LiveClassicBluetoothSanitizer()) {
+        self.license = license
         self.sanitizer = sanitizer
         self.logger = logger
         super.init()
@@ -997,7 +1021,8 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             return
         }
 
-        guard !session.commandQueue.isEmpty else {
+        guard !session.commandQueue.isEmpty, license.access.allows() else {
+            session.commandQueue.removeAll()
             session.isDrainingQueue = false
             return
         }
@@ -1007,7 +1032,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
 
         // HIDP DATA (0xA0) | INPUT (0x01) = 0xA1, Report ID = 0x01, Consumer bitmask
         let pressPacket: [UInt8] = [0xA1, 0x01, command.consumerBitmask]
-        writeReport(pressPacket, on: interrupt, session: session, label: "PRESS \(command.rawValue)")
+        writeReport(pressPacket, on: interrupt, session: session, kind: .press(command))
 
         // Hold PRESS for 28ms, then send RELEASE and wait 32ms before the next PRESS so iOS/Android
         // always sees a distinct 0 -> 1 rising edge across Bluetooth ACL intervals (critical for knobs).
@@ -1018,7 +1043,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
                   liveSession.isInterruptChannelOpen else { return }
 
             let releasePacket: [UInt8] = [0xA1, 0x01, 0x00]
-            self.writeReport(releasePacket, on: ch, session: liveSession, label: "RELEASE \(command.rawValue)")
+            self.writeReport(releasePacket, on: ch, session: liveSession, kind: .release(command))
 
             let nextWork = DispatchWorkItem { [weak self] in
                 guard let self, let s = self.sessions[key] else { return }
@@ -1036,8 +1061,10 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         _ bytes: [UInt8],
         on channel: IOBluetoothL2CAPChannel,
         session: HIDSession,
-        label: String
+        kind: HIDReportKind
     ) {
+        let label = kind.label
+        let access = license.access
         let hex = bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
         let psm = channel.psm
         let sessionKey = session.key
@@ -1045,6 +1072,9 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         logger.log(.hid, "[\(deviceLabel)] TX PSM 0x\(String(format: "%02X", psm)) [\(label)]: \(hex)")
 
         session.writeQueue.async { [weak self] in
+            // A queued press may cross midnight. Never gate releases or control replies.
+            let sentAt = Date()
+            guard !kind.isPress || access.allows(at: sentAt) else { return }
             var buf = bytes
             let start = CFAbsoluteTimeGetCurrent()
             let ret: IOReturn = buf.withUnsafeMutableBytes { rawBuf in
@@ -1053,6 +1083,9 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             }
             let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
             Task { @MainActor [weak self] in
+                if kind.recordsUse(result: ret) {
+                    self?.license.recordSuccessfulUse(at: sentAt)
+                }
                 guard let self,
                       let liveSession = self.sessions[sessionKey],
                       channel === liveSession.controlChannel || channel === liveSession.interruptChannel else { return }
@@ -1282,22 +1315,22 @@ extension ClassicHIDTransport: IOBluetoothL2CAPChannelDelegate {
                 logger.log(.hid, String(format: "[%@] HID_CONTROL: unknown param 0x%02X", session.name, param))
             }
         case 0x40: // GET_REPORT
-            writeReport([0xA1, 0x01, 0x00], on: channel, session: session, label: "GET_REPORT_RESP")
+            writeReport([0xA1, 0x01, 0x00], on: channel, session: session, kind: .protocolReply("GET_REPORT_RESP"))
         case 0x50: // SET_REPORT
-            writeReport([0x00], on: channel, session: session, label: "SET_REPORT_ACK")
+            writeReport([0x00], on: channel, session: session, kind: .protocolReply("SET_REPORT_ACK"))
         case 0x60: // GET_PROTOCOL
-            writeReport([0xA0, session.currentHIDProtocol], on: channel, session: session, label: "GET_PROTOCOL_RESP")
+            writeReport([0xA0, session.currentHIDProtocol], on: channel, session: session, kind: .protocolReply("GET_PROTOCOL_RESP"))
         case 0x70: // SET_PROTOCOL
             session.currentHIDProtocol = param & 0x01
             logger.log(.hid, "[\(session.name)] SET_PROTOCOL -> \(session.currentHIDProtocol == 1 ? "Report" : "Boot")")
-            writeReport([0x00], on: channel, session: session, label: "SET_PROTOCOL_ACK")
+            writeReport([0x00], on: channel, session: session, kind: .protocolReply("SET_PROTOCOL_ACK"))
         case 0x80: // GET_IDLE
-            writeReport([0xA0, 0x00], on: channel, session: session, label: "GET_IDLE_RESP")
+            writeReport([0xA0, 0x00], on: channel, session: session, kind: .protocolReply("GET_IDLE_RESP"))
         case 0x90: // SET_IDLE
-            writeReport([0x00], on: channel, session: session, label: "SET_IDLE_ACK")
+            writeReport([0x00], on: channel, session: session, kind: .protocolReply("SET_IDLE_ACK"))
         default:
             logger.log(.hid, String(format: "[%@] Unhandled HIDP transaction 0x%02X", session.name, header))
-            writeReport([0x03], on: channel, session: session, label: "HANDSHAKE_UNSUPPORTED")
+            writeReport([0x03], on: channel, session: session, kind: .protocolReply("HANDSHAKE_UNSUPPORTED"))
         }
     }
 }

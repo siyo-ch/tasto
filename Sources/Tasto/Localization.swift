@@ -220,7 +220,7 @@ struct L10n: Sendable {
     var tabGeneral: String { t("通用", "General") }
     var tabBluetooth: String { t("蓝牙与 HID", "Bluetooth & HID") }
     var tabLogs: String { t("连接日志", "Logs") }
-    var generalSubtitle: String { t("管理启动方式、快捷键浮窗和软件更新", "Manage startup, shortcut feedback and updates") }
+    var generalSubtitle: String { t("管理启动方式、快捷键浮窗、许可证和软件更新", "Manage startup, shortcut feedback, license and updates") }
     var shortcutsSubtitle: String { t("点击快捷键进行录制", "Click a shortcut to record a new combination") }
     var bluetoothSubtitle: String { t("设置设备模式并查看本机蓝牙状态", "Choose a device profile and check Bluetooth status") }
     var mediaShortcuts: String { t("媒体与音量", "Media & Volume") }
@@ -256,6 +256,70 @@ struct L10n: Sendable {
     var launchAtLoginNeedsApproval: String { t("需在系统「登录项」中允许", "Approve in System Settings → Login Items") }
     var launchAtLoginOpenSettings: String { t("去允许", "Approve") }
     var launchAtLoginMoveToAppsHint: String { t("请先将 Tasto 移至「应用程序」文件夹", "Move Tasto to Applications first") }
+
+    // MARK: - License
+
+    var licenseTitle: String { t("许可证", "License") }
+    var unlock: String { t("解锁", "Unlock") }
+    var trialEnded: String { t("5 个实际使用日免费试用已结束", "Your 5 days of free use have ended") }
+    var shortcutsPaused: String { t("已暂停，按键由 Mac 处理", "Keys control this Mac") }
+    var enterKey: String { t("输入激活码", "Enter License Key") }
+    var buyKey: String { t("购买激活码", "Buy a License") }
+    var activate: String { t("激活", "Activate") }
+    var activating: String { t("正在激活…", "Activating…") }
+    var deactivate: String { t("解绑此 Mac", "Deactivate This Mac") }
+    var deactivating: String { t("正在解绑…", "Deactivating…") }
+    var keyPlaceholder: String { t("粘贴激活码", "Paste your license key") }
+    var pasteKey: String { t("粘贴", "Paste") }
+    var licenseTerms: String {
+        t("$5.99 一次买断，可用于 3 台个人 Mac。激活后可永久离线使用，换机前在此解绑。",
+          "Pay $5.99 once for up to 3 personal Macs. Use Tasto offline forever after activation. Deactivate here before switching Macs.")
+    }
+    var activationHint: String {
+        t("激活时会将激活码和这台 Mac 的名称发送给 Creem。激活后无需联网验证。",
+          "Tasto sends your key and this Mac’s name to Creem once for activation. No further checks are required.")
+    }
+    var trialHint: String {
+        t("成功发送遥控指令才算使用一天，同一天不限次数。",
+          "Only days when you send a command successfully count toward your trial.")
+    }
+    var sourceUpdates: String { t("源码构建不连接官方更新源", "Source builds skip the official update feed") }
+    var trialUpdates: String { t("激活前仅支持手动检查更新", "Until activation, update checks are manual only") }
+
+    func trialBadge(remaining: Int, lastDay: Bool) -> String {
+        if lastDay { return t("最后试用日", "Last trial day") }
+        return t("还可试用 \(remaining) 天", remaining == 1 ? "1 day left" : "\(remaining) days left")
+    }
+
+    func licenseState(_ status: LicenseStatus) -> String {
+        switch status {
+        case .openSourceBuild: t("开源源码构建，无试用限制", "Open-source build with unlimited use")
+        case .legacyComplimentary: t("早期支持者永久授权", "Lifetime access for early supporters")
+        case .activated(let masked): t("已激活，终身买断  \(masked)", "Lifetime license activated  \(masked)")
+        case .trialExpired: trialEnded
+        case .trial(let remaining, let lastDay):
+            lastDay ? t("今天是最后一个试用日，午夜结束", "Last day of free use until midnight")
+                : t("试用剩余 \(remaining) 个使用日", remaining == 1 ? "1 free day of use left" : "\(remaining) free days of use left")
+        }
+    }
+
+    func licenseError(_ error: LicenseFailure) -> String {
+        switch error {
+        case .configuration:
+            t("此版本缺少有效的许可证配置，请重新下载官方版。", "License configuration is invalid. Download the official app again.")
+        case .offline:
+            t("无法连接激活服务，请检查网络后重试。", "Can’t connect to the license service. Check your connection and retry.")
+        case .invalidKey:
+            t("激活码无效，请核对后重试。", "Invalid license key. Check the key and try again.")
+        case .deviceLimit:
+            t("已激活 3 台 Mac。请在旧 Mac 的设置中解绑，或联系 contact@siyo.my。",
+              "All 3 Macs are in use. Deactivate an old Mac in Settings or email contact@siyo.my.")
+        case .wrongProduct:
+            t("此激活码不适用于 Tasto，请检查购买邮件。", "This key is for another product. Check your Tasto purchase email.")
+        case .service:
+            t("激活服务暂时不可用，请稍后重试。", "The license service is unavailable. Please try again later.")
+        }
+    }
 
     var updatesTitle: String { t("软件更新", "Software Updates") }
     var updatesAutoSubtitle: String { t("自动检查更新", "Automatically check for updates") }
