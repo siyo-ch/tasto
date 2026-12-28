@@ -95,7 +95,7 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
         controller: UpdateControlling?,
         makeController: ((UpdateChecker) -> UpdateControlling)? = nil,
         defaults: UserDefaults = .standard,
-        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.1",
+        currentVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.2.0",
         build: String? = Bundle.main.infoDictionary?["CFBundleVersion"] as? String
     ) {
         self.makeController = makeController
