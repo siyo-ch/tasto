@@ -1,5 +1,5 @@
 <div align="center">
-  <a href="https://tasto.dev"><img src="https://tasto.dev/apple-icon.png" alt="Tasto" width="88" height="88"></a>
+  <a href="https://tasto.dev"><img src="https://tasto.dev/apple-icon.png" alt="Tasto" width="88"></a>
   <h1>Tasto</h1>
   <p>Hold <kbd>⌥ Option</kbd> and press your Mac’s volume or media keys to control a nearby iPhone, iPad, or Android device without installing a companion app, losing focus, or hiding the on-screen keyboard.</p>
   <p>
