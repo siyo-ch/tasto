@@ -31,6 +31,11 @@ final class TastoCoordinator: ObservableObject {
     @Published var showingActivation = false
     private let settingsWindowController = SettingsWindowController()
     weak var menuBarAnchor: NSView?
+    lazy var manualUpdates = ManualUpdatePresenter(updater: updater, dismissMenu: { [weak self] in
+        guard let popover = self?.menuBarAnchor?.window, popover.isVisible else { return false }
+        popover.orderOut(nil)
+        return true
+    })
 
     func presentActivation() {
         guard license.status.canActivate else { return }
@@ -462,6 +467,7 @@ final class TastoCoordinator: ObservableObject {
     func shutdown() {
         guard !hasShutDown else { return }
         hasShutDown = true
+        manualUpdates.cancel()
         hud.dismissImmediately()
         hotkeys.stop()
         hid.stopService()

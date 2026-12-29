@@ -420,7 +420,7 @@ struct SettingsDialogView: View {
             if license.status.permitsAutomaticUpdates {
                 row(l10n.updatesTitle, updater.versionLabel) {
                     capsule(l10n.updatesCheckAction, enabled: updater.canCheckForUpdates,
-                            action: updater.checkForUpdates)
+                            action: coordinator.manualUpdates.checkForUpdates)
                 }
                 divider
                 row(l10n.updatesAutoSubtitle) {
@@ -439,7 +439,7 @@ struct SettingsDialogView: View {
             } else {
                 row(l10n.updatesTitle, l10n.trialUpdates) {
                     capsule(l10n.updatesCheckAction, enabled: updater.canCheckForUpdates,
-                            action: updater.checkForUpdates)
+                            action: coordinator.manualUpdates.checkForUpdates)
                 }
             }
         }

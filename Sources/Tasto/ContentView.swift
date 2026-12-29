@@ -220,7 +220,8 @@ struct RemoteDeckView: View {
 
             TastoGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
-                    UpdatePill(updater: coordinator.updater, status: license.status,
+                    UpdatePill(updater: coordinator.updater, install: coordinator.manualUpdates.installAvailableUpdate,
+                               status: license.status,
                                openLicense: coordinator.openLicenseSettings, palette: palette, l10n: l10n)
 
                     if isConnected, let ms = hid.lastLatencyMs {
@@ -985,6 +986,7 @@ struct RemoteDeckView: View {
 
 private struct UpdatePill: View {
     @ObservedObject var updater: UpdateChecker
+    let install: () -> Void
     let status: LicenseStatus
     let openLicense: () -> Void
     let palette: TastoPalette
@@ -995,7 +997,7 @@ private struct UpdatePill: View {
             let tint = Color(white: palette.isDark ? 0.94 : 0.12)
             let ink = palette.isDark ? Color(white: 0.12) : Color.white
             let shape = Capsule(style: .continuous)
-            Button(action: updater.installAvailableUpdate) {
+            Button(action: install) {
                 HStack(spacing: 3) {
                     Image(systemName: "arrow.up")
                         .font(.system(size: 10, weight: .semibold))

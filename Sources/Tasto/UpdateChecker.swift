@@ -6,8 +6,10 @@ import Sparkle
 protocol UpdateControlling: AnyObject {
     var checkAvailability: AnyPublisher<Bool, Never> { get }
     var automaticChecks: AnyPublisher<Bool, Never> { get }
+    var sessionInProgress: Bool { get }
     func setAutomaticChecks(_ enabled: Bool)
     func checkNow()
+    func showInFocus()
 }
 
 extension SPUStandardUpdaterController: UpdateControlling {
@@ -25,6 +27,12 @@ extension SPUStandardUpdaterController: UpdateControlling {
 
     func checkNow() {
         checkForUpdates(nil)
+    }
+
+    var sessionInProgress: Bool { updater.sessionInProgress }
+
+    func showInFocus() {
+        userDriver.showUpdateInFocus()
     }
 }
 
@@ -51,6 +59,7 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     var isAvailable: Bool { mode != .disabled && (controller != nil || makeController != nil) }
     var canCheckForUpdates: Bool { isAvailable && (controller == nil || controllerReady) }
+    var sessionInProgress: Bool { controller?.sessionInProgress == true }
     var autoCheckEnabled: Bool { mode == .automatic && automaticPreference }
     var availableVersion: String? { pendingUpdate?.version }
     var availableSummary: String? { pendingUpdate?.summary }
@@ -146,6 +155,12 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
         guard canCheckForUpdates else { return }
         startIfNeeded()
         guard controllerReady, let controller else { return }
+        // Sparkle can re-enable the button while its checking or download UI is open.
+        if controller.sessionInProgress {
+            logger.log(.system, "Showing the current Tasto update…")
+            controller.showInFocus()
+            return
+        }
         logger.log(.system, "Checking for Tasto updates…")
         controller.checkNow()
     }

@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import XCTest
 @testable import Tasto
@@ -6,13 +7,50 @@ import XCTest
 private final class TestUpdateController: UpdateControlling {
     @Published var available = true
     @Published var automatic = true
+    var sessionInProgress = false
     private(set) var checks = 0
+    private(set) var focuses = 0
 
     var checkAvailability: AnyPublisher<Bool, Never> { $available.eraseToAnyPublisher() }
     var automaticChecks: AnyPublisher<Bool, Never> { $automatic.eraseToAnyPublisher() }
 
     func setAutomaticChecks(_ enabled: Bool) { automatic = enabled }
-    func checkNow() { checks += 1 }
+    func checkNow() {
+        checks += 1
+        sessionInProgress = true
+    }
+    func showInFocus() { focuses += 1 }
+}
+
+@MainActor
+private final class TestUpdateApplication {
+    let notifications = NotificationCenter()
+    var active = false
+    var menuVisible = false
+    var activatesSynchronously = false
+    private(set) var activations = 0
+
+    func presenter(for updater: UpdateChecker) -> ManualUpdatePresenter {
+        ManualUpdatePresenter(updater: updater, dismissMenu: {
+            defer { self.menuVisible = false }
+            return self.menuVisible
+        }, isActive: { self.active }, activate: {
+            XCTAssertFalse(self.menuVisible)
+            self.activations += 1
+            if self.activatesSynchronously { self.becomeActive() }
+        }, notifications: notifications)
+    }
+
+    func becomeActive() {
+        active = true
+        notifications.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    func nextTurn() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
 }
 
 final class UpdateCheckerTests: XCTestCase {
@@ -225,8 +263,148 @@ final class UpdateCheckerTests: XCTestCase {
         checker.dismissBanner()
         checker.installAvailableUpdate()
         XCTAssertEqual(controller.checks, 1)
+        XCTAssertEqual(controller.focuses, 0)
+        controller.sessionInProgress = false
         checker.checkForUpdates()
         XCTAssertEqual(controller.checks, 2)
+    }
+
+    @MainActor
+    func testMenuClickWaitsForActivationAndRefocusesExistingUpdateOnlyOnce() async throws {
+        let controller = TestUpdateController()
+        controller.sessionInProgress = true
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+        let app = TestUpdateApplication()
+        let presenter = app.presenter(for: checker)
+        app.menuVisible = true
+        checker.recordUpdate(displayVersion: "2", version: "2", notes: nil)
+        await app.nextTurn()
+        XCTAssertTrue(app.menuVisible)
+        XCTAssertEqual(app.activations, 0)
+        XCTAssertEqual(controller.focuses, 0)
+
+        presenter.installAvailableUpdate()
+        XCTAssertFalse(app.menuVisible)
+        XCTAssertEqual(app.activations, 0)
+        presenter.installAvailableUpdate()
+        await app.nextTurn()
+        XCTAssertEqual(app.activations, 1)
+        presenter.checkForUpdates()
+        XCTAssertEqual(controller.focuses, 0)
+        app.becomeActive()
+        app.becomeActive()
+        await app.nextTurn()
+        XCTAssertEqual(controller.focuses, 1)
+        XCTAssertEqual(controller.checks, 0)
+    }
+
+    @MainActor
+    func testActiveWindowAndSettingsReuseProgressUntilSessionEnds() async throws {
+        let controller = TestUpdateController()
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+        let app = TestUpdateApplication()
+        app.active = true
+        let presenter = app.presenter(for: checker)
+        presenter.checkForUpdates()
+        XCTAssertEqual(controller.checks, 1)
+        checker.recordUpdate(displayVersion: "2", version: "2", notes: nil)
+        presenter.installAvailableUpdate()
+        presenter.checkForUpdates()
+        XCTAssertEqual(controller.focuses, 2)
+        XCTAssertEqual(controller.checks, 1)
+        XCTAssertEqual(app.activations, 0)
+        controller.sessionInProgress = false
+        presenter.checkForUpdates()
+        XCTAssertEqual(controller.checks, 2)
+    }
+
+    @MainActor
+    func testManualCheckHandlesSynchronousActivationAndSessionStartingDuringDismissal() async throws {
+        let controller = TestUpdateController()
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+        let app = TestUpdateApplication()
+        app.menuVisible = true
+        app.activatesSynchronously = true
+        let presenter = app.presenter(for: checker)
+        presenter.checkForUpdates()
+        controller.sessionInProgress = true
+        await app.nextTurn()
+        await app.nextTurn()
+        XCTAssertEqual(app.activations, 1)
+        XCTAssertEqual(controller.focuses, 1)
+        XCTAssertEqual(controller.checks, 0)
+    }
+
+    @MainActor
+    func testCancelledSessionOrLostReadinessNeverStartsAnotherCheckOnActivation() async throws {
+        let controller = TestUpdateController()
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+        let app = TestUpdateApplication()
+        let presenter = app.presenter(for: checker)
+        controller.sessionInProgress = true
+        presenter.checkForUpdates()
+        await app.nextTurn()
+        controller.sessionInProgress = false
+        app.becomeActive()
+        await app.nextTurn()
+        app.active = false
+        presenter.checkForUpdates()
+        await app.nextTurn()
+        controller.available = false
+        app.becomeActive()
+        await app.nextTurn()
+        XCTAssertEqual(app.activations, 2)
+        XCTAssertEqual(controller.focuses, 0)
+        XCTAssertEqual(controller.checks, 0)
+    }
+
+    @MainActor
+    func testDisabledAndCancelledRequestsLeaveNoActivationObserver() async throws {
+        let controller = TestUpdateController()
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+        let app = TestUpdateApplication()
+        let presenter = app.presenter(for: checker)
+        app.menuVisible = true
+        controller.available = false
+        presenter.checkForUpdates()
+        await app.nextTurn()
+        XCTAssertTrue(app.menuVisible)
+        XCTAssertEqual(app.activations, 0)
+        controller.available = true
+        presenter.checkForUpdates()
+        await app.nextTurn()
+        XCTAssertEqual(app.activations, 1)
+        presenter.cancel()
+        app.becomeActive()
+        await app.nextTurn()
+        XCTAssertEqual(controller.checks, 0)
+        presenter.checkForUpdates()
+        XCTAssertEqual(controller.checks, 1)
+    }
+
+    @MainActor
+    func testHideOrResignDiscardsManualRequestAndAllowsAFreshClick() async throws {
+        let controller = TestUpdateController()
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+        let app = TestUpdateApplication()
+        let presenter = app.presenter(for: checker)
+        for event in [NSApplication.willHideNotification, NSApplication.willResignActiveNotification] {
+            app.active = false
+            presenter.checkForUpdates()
+            await app.nextTurn()
+            app.notifications.post(name: event, object: nil)
+            app.becomeActive()
+            await app.nextTurn()
+            XCTAssertEqual(controller.checks, 0)
+        }
+        app.active = false
+        presenter.checkForUpdates()
+        await app.nextTurn()
+        XCTAssertEqual(app.activations, 3)
+        XCTAssertEqual(controller.checks, 0)
+        app.becomeActive()
+        await app.nextTurn()
+        XCTAssertEqual(controller.checks, 1)
     }
 
     func testBannerCopyDoesNotDuplicateVersionPrefix() {
