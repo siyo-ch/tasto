@@ -569,10 +569,22 @@ final class TastoCoordinator: ObservableObject {
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     // Login items run even when the menu bar icon is disabled.
     lazy var coordinator = TastoCoordinator()
+    private var keyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let event = NSAppleEventManager.shared().currentAppleEvent
         _ = coordinator.hotkeys
+        // An agent has no dependable main menu for key equivalents. Listen only
+        // to this app's events and leave shortcut recording to the recorder.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak coordinator] event in
+            guard let coordinator, coordinator.hotkeys.recording == nil else { return event }
+            let handled = coordinator.windows.handleKeyEquivalent(
+                event.charactersIgnoringModifiers, modifiers: event.modifierFlags, isRepeat: event.isARepeat
+            ) {
+                coordinator.openSettingsWindow()
+            }
+            return handled ? nil : event
+        }
         coordinator.windows.didFinishLaunching(with: event) {
             coordinator.updater.beginSilentLogin { [weak windows = coordinator.windows] in
                 NSApp.isActive && windows?.hasKeyWindow == true
@@ -590,6 +602,7 @@ final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         coordinator.windows.terminate()
         coordinator.shutdown()
     }

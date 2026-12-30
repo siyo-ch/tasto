@@ -42,12 +42,17 @@ private final class TestWindow: NSObject, TastoWindow {
     func orderFrontRegardless() {
         events.append("front")
     }
+
+    func performClose(_ sender: Any?) {
+        events.append("close")
+    }
 }
 
 @MainActor
 private final class TestApplication: TastoApplication {
     var activeScreenFrame: NSRect? = NSRect(x: 100, y: 40, width: 1000, height: 800)
     var activations = 0
+    var terminations = 0
     var isHidden = false
     var unhides = 0
 
@@ -59,6 +64,10 @@ private final class TestApplication: TastoApplication {
     func activate(ignoringOtherApps flag: Bool) {
         XCTAssertTrue(flag)
         activations += 1
+    }
+
+    func terminate(_ sender: Any?) {
+        terminations += 1
     }
 }
 
@@ -379,6 +388,66 @@ final class WindowLifecycleTests: XCTestCase {
         XCTAssertEqual(main.events, ["restore", "center", "key", "front"])
         XCTAssertTrue(app.windows.hasKeyWindow)
         XCTAssertEqual(app.created.count, 1)
+    }
+
+    @MainActor
+    func testWindowCommandsTargetOnlyTheKeyStandaloneWindow() throws {
+        let app = WindowFixture()
+        let settings = TestWindow()
+        var settingsRequests = 0
+        func send(_ characters: String?, _ flags: NSEvent.ModifierFlags = .command,
+                  repeated: Bool = false) -> Bool {
+            app.windows.handleKeyEquivalent(characters, modifiers: flags, isRepeat: repeated) {
+                settingsRequests += 1
+                app.windows.showSettings(settings)
+            }
+        }
+        for key in ["w", ",", "q"] { XCTAssertFalse(send(key)) }
+        app.windows.showMain()
+        let main = try XCTUnwrap(app.created.first)
+        XCTAssertFalse(send(nil))
+        XCTAssertFalse(send("c"))
+        XCTAssertFalse(send("w", []))
+        XCTAssertFalse(send("q", [.shift, .command]))
+        XCTAssertFalse(send(",", [.option, .command]))
+        XCTAssertFalse(send("w", [.control, .command]))
+        XCTAssertEqual(settingsRequests, 0)
+        XCTAssertEqual(app.application.terminations, 0)
+
+        XCTAssertTrue(send(","))
+        main.isKeyWindow = false
+        XCTAssertTrue(send(","))
+        XCTAssertEqual(settingsRequests, 2)
+        XCTAssertTrue(send("w"))
+        XCTAssertEqual(settings.events.last, "close")
+        XCTAssertFalse(main.events.contains("close"))
+        app.close(settings)
+        main.isKeyWindow = true
+        XCTAssertTrue(send("w", repeated: true))
+        XCTAssertFalse(main.events.contains("close"))
+        XCTAssertTrue(send("W", [.command, .capsLock]))
+        XCTAssertEqual(main.events.last, "close")
+        app.close(main)
+        XCTAssertFalse(send("q"))
+        XCTAssertEqual(app.application.terminations, 0)
+    }
+
+    @MainActor
+    func testCommandQRequiresAVisibleKeyWindowAndDoesNotRepeat() {
+        for isSettings in [true, false] {
+            let app = WindowFixture()
+            if isSettings { app.windows.showSettings(TestWindow()) } else { app.windows.showMain() }
+            func quit(repeated: Bool = false) -> Bool {
+                app.windows.handleKeyEquivalent("q", modifiers: .command, isRepeat: repeated) { XCTFail() }
+            }
+            app.application.isHidden = true
+            XCTAssertFalse(quit())
+            app.application.isHidden = false
+            XCTAssertTrue(quit(repeated: true))
+            XCTAssertEqual(app.application.terminations, 0)
+            XCTAssertTrue(quit())
+            XCTAssertEqual(app.application.terminations, 1)
+        }
     }
 
     @MainActor

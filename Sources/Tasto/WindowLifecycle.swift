@@ -12,6 +12,7 @@ protocol TastoWindow: AnyObject {
     func deminiaturize(_ sender: Any?)
     func makeKeyAndOrderFront(_ sender: Any?)
     func orderFrontRegardless()
+    func performClose(_ sender: Any?)
 }
 
 extension NSWindow: TastoWindow {}
@@ -22,6 +23,7 @@ protocol TastoApplication: AnyObject {
     var activeScreenFrame: NSRect? { get }
     func unhide(_ sender: Any?)
     func activate(ignoringOtherApps flag: Bool)
+    func terminate(_ sender: Any?)
 }
 
 extension NSApplication: TastoApplication {
@@ -58,10 +60,30 @@ final class WindowLifecycle {
 
     private var open: [any TastoWindow] { [main, settings].compactMap { $0 } }
 
-    var hasKeyWindow: Bool {
-        !terminating && !application.isHidden && open.contains {
-            $0.isKeyWindow && $0.isVisible && !$0.isMiniaturized
+    private var keyWindow: (any TastoWindow)? {
+        guard !terminating, !application.isHidden else { return nil }
+        return open.first { $0.isKeyWindow && $0.isVisible && !$0.isMiniaturized }
+    }
+
+    var hasKeyWindow: Bool { keyWindow != nil }
+
+    private enum Command: String {
+        case close = "w", settings = ",", quit = "q"
+    }
+
+    func handleKeyEquivalent(_ characters: String?, modifiers: NSEvent.ModifierFlags,
+                             isRepeat: Bool, openSettings: () -> Void) -> Bool {
+        guard modifiers.intersection([.command, .control, .option, .shift, .function]) == .command,
+              let characters, let command = Command(rawValue: characters.lowercased()),
+              let window = keyWindow else { return false }
+        // Holding Command-W must not also close the window revealed underneath.
+        guard !isRepeat else { return true }
+        switch command {
+        case .close: window.performClose(nil)
+        case .settings: openSettings()
+        case .quit: application.terminate(nil)
         }
+        return true
     }
 
     func didFinishLaunching(with event: NSAppleEventDescriptor?, onLogin: () -> Void) {
