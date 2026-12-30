@@ -123,7 +123,6 @@ struct SettingsDialogView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var hoveredTab: SettingsTab?
     @State private var copiedLogsRecently = false
     @State private var awaitingManualRefresh = false
     @State private var feedback: ChipFeedbackKind?
@@ -131,7 +130,6 @@ struct SettingsDialogView: View {
 
     private var tab: SettingsTab { coordinator.selectedSettingsTab }
     private var showsSupporterFooter: Bool { tab == .general && license.status == .legacyComplimentary }
-    private var headerTopInset: CGFloat { showsSupporterFooter ? 32 : 42 }
     private var l10n: L10n { L10n(locale: locale) }
     private var palette: TastoPalette {
         TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
@@ -139,12 +137,17 @@ struct SettingsDialogView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            sidebar
+            SettingsSidebar(
+                tab: $coordinator.selectedSettingsTab, isConnected: hid.isReadyToSend,
+                version: updater.currentVersion, logCount: logger.entries.count,
+                l10n: l10n, palette: palette
+            )
             palette.hairline
                 .frame(width: 0.75)
                 .frame(maxHeight: .infinity)
-            VStack(alignment: .leading, spacing: showsSupporterFooter ? 24 : 16) {
+            SettingsContentColumn(showsSupporterFooter: showsSupporterFooter) {
                 pageHeader
+            } content: {
                 if tab == .logs {
                     console
                 } else {
@@ -163,10 +166,6 @@ struct SettingsDialogView: View {
                     .id(tab)
                 }
             }
-            .padding(.top, headerTopInset)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         .ignoresSafeArea()
@@ -195,19 +194,46 @@ struct SettingsDialogView: View {
         }
         .onDisappear { hotkeys.cancelRecording() }
     }
+}
 
-    private var sidebar: some View {
-        // Split the extra space around the divider so the navigation stays put across tabs.
-        VStack(alignment: .leading, spacing: showsSupporterFooter ? 15 : 10) {
+struct SettingsContentColumn<Header: View, Content: View>: View {
+    let showsSupporterFooter: Bool
+    @ViewBuilder let header: Header
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: showsSupporterFooter ? 14 : 16) {
+            header
+            content
+        }
+        .padding(.top, 42)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+struct SettingsSidebar: View {
+    @Binding var tab: SettingsTab
+    let isConnected: Bool
+    let version: String
+    let logCount: Int
+    let l10n: L10n
+    let palette: TastoPalette
+
+    @State private var hoveredTab: SettingsTab?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                TastoMark(isConnected: hid.isReadyToSend, size: 32)
+                TastoMark(isConnected: isConnected, size: 32)
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text("Tasto")
                         .font(.system(size: 14, weight: .semibold))
                         .tracking(-0.1)
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    Text(l10n.sidebarVersionLabel(updater.currentVersion))
+                    Text(l10n.sidebarVersionLabel(version))
                         .font(.system(size: 11.5, weight: .regular))
                         .monospacedDigit()
                         .foregroundStyle(palette.textSecondary)
@@ -229,7 +255,7 @@ struct SettingsDialogView: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.top, headerTopInset)
+        .padding(.top, 42)
         .padding(.horizontal, 12)
         .padding(.bottom, 16)
         .frame(width: 212)
@@ -241,7 +267,7 @@ struct SettingsDialogView: View {
         let selected = item == tab
         let rowShape = RoundedRectangle(cornerRadius: TastoLayout.nestedRadius, style: .continuous)
         return Button {
-            coordinator.selectedSettingsTab = item
+            tab = item
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: item.symbol)
@@ -255,7 +281,7 @@ struct SettingsDialogView: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if item == .logs {
-                    Text(logger.entries.count.formatted())
+                    Text(logCount.formatted())
                         .font(.system(size: 10.5, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(selected ? palette.accent : palette.textSecondary)
@@ -290,7 +316,9 @@ struct SettingsDialogView: View {
             else if hoveredTab == item { hoveredTab = nil }
         }
     }
+}
 
+extension SettingsDialogView {
     private var pageHeader: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2.5) {
