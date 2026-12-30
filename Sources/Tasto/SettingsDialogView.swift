@@ -130,6 +130,8 @@ struct SettingsDialogView: View {
     @State private var deactivationError: LicenseFailure?
 
     private var tab: SettingsTab { coordinator.selectedSettingsTab }
+    private var showsSupporterFooter: Bool { tab == .general && license.status == .legacyComplimentary }
+    private var headerTopInset: CGFloat { showsSupporterFooter ? 32 : 42 }
     private var l10n: L10n { L10n(locale: locale) }
     private var palette: TastoPalette {
         TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
@@ -141,13 +143,13 @@ struct SettingsDialogView: View {
             palette.hairline
                 .frame(width: 0.75)
                 .frame(maxHeight: .infinity)
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: showsSupporterFooter ? 24 : 16) {
                 pageHeader
                 if tab == .logs {
                     console
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: showsSupporterFooter ? 24 : 14) {
                             switch tab {
                             case .general: general
                             case .shortcuts: shortcuts
@@ -161,7 +163,7 @@ struct SettingsDialogView: View {
                     .id(tab)
                 }
             }
-            .padding(.top, 42)
+            .padding(.top, headerTopInset)
             .padding(.horizontal, 24)
             .padding(.bottom, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -195,7 +197,8 @@ struct SettingsDialogView: View {
     }
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        // Split the extra space around the divider so the navigation stays put across tabs.
+        VStack(alignment: .leading, spacing: showsSupporterFooter ? 15 : 10) {
             HStack(spacing: 10) {
                 TastoMark(isConnected: hid.isReadyToSend, size: 32)
                 VStack(alignment: .leading, spacing: 1.5) {
@@ -226,7 +229,7 @@ struct SettingsDialogView: View {
 
             Spacer(minLength: 0)
         }
-        .padding(.top, 42)
+        .padding(.top, headerTopInset)
         .padding(.horizontal, 12)
         .padding(.bottom, 16)
         .frame(width: 212)
@@ -324,10 +327,12 @@ struct SettingsDialogView: View {
         .padding(.horizontal, 2)
     }
 
+    private static let cardHorizontalInset: CGFloat = 16
+
     private func card(@ViewBuilder content: () -> some View) -> some View {
         let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
         return VStack(alignment: .leading, spacing: 0, content: content)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Self.cardHorizontalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(shape.fill(palette.sectionFill))
             .clipShape(shape)
@@ -355,7 +360,7 @@ struct SettingsDialogView: View {
             Spacer(minLength: 0)
             controls()
         }
-        .padding(.vertical, 13)
+        .padding(.vertical, showsSupporterFooter ? 15 : 13)
     }
 
     private func toggle(_ title: String, _ binding: Binding<Bool>) -> some View {
@@ -420,7 +425,9 @@ struct SettingsDialogView: View {
                 toggle(l10n.showInMenuBarTitle, $menuBar.showInMenuBar)
             }
         }
-        card { licenseCard }
+        if !showsSupporterFooter {
+            card { licenseContent }
+        }
         card {
             if license.status.permitsAutomaticUpdates {
                 row(l10n.updatesTitle, updater.versionLabel) {
@@ -448,17 +455,41 @@ struct SettingsDialogView: View {
                 }
             }
         }
+        if showsSupporterFooter {
+            licenseContent.padding(.horizontal, Self.cardHorizontalInset)
+        }
     }
 
-    private var licenseCard: some View {
+    private var supporterGradient: LinearGradient {
+        // Round the palette's three-decimal components to 8-bit sRGB before interpolating.
+        func roundedAccent(_ color: Color) -> Color {
+            let rgb = color.resolve(in: EnvironmentValues())
+            func channel(_ value: Float) -> Double { (Double(value) * 255).rounded() / 255 }
+            return Color(red: channel(rgb.red), green: channel(rgb.green), blue: channel(rgb.blue))
+        }
+
+        return LinearGradient(
+            colors: palette.isDark
+                ? [.white, roundedAccent(palette.accent)]
+                : [palette.textPrimary, Color(red: 8 / 255, green: 100 / 255, blue: 18 / 255)],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+
+    private var licenseContent: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 12) {
                 Text(l10n.licenseTitle)
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 0)
-                Text(l10n.licenseState(license.status))
+                let value = Text(l10n.licenseState(license.status))
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(license.status == .trialExpired ? palette.textPrimary : palette.accent)
+                if showsSupporterFooter {
+                    value.foregroundStyle(supporterGradient)
+                } else {
+                    value.foregroundStyle(license.status == .trialExpired ? palette.textPrimary : palette.accent)
+                }
             }
             if case .trial = license.status {
                 Text(l10n.trialHint)
@@ -494,7 +525,7 @@ struct SettingsDialogView: View {
                 }
             }
         }
-        .padding(.vertical, 13)
+        .padding(.vertical, showsSupporterFooter ? 4 : 13)
     }
 
     private var loginSubtitle: String {
