@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import Sparkle
@@ -37,7 +38,7 @@ extension SPUStandardUpdaterController: UpdateControlling {
 }
 
 @MainActor
-final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
+final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate, @MainActor SPUStandardUserDriverDelegate {
     private struct PendingUpdate {
         let version: String
         let summary: String?
@@ -47,11 +48,19 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
     private let defaults: UserDefaults
     private var controller: UpdateControlling?
     private let makeController: ((UpdateChecker) -> UpdateControlling)?
+    private enum LoginReminder { case none, silent, foreground, deferred }
+    private var loginReminder = LoginReminder.none
+    private var hasActiveWindow: @MainActor () -> Bool = { false }
     private enum Mode { case disabled, manualOnly, automatic }
     @Published private var mode = Mode.automatic
     private let logger: LogStore
     let currentVersion: String
-    let versionLabel: String
+    private let build: String?
+
+    func versionLabel(using l10n: L10n) -> String {
+        "v\(currentVersion)" + (build.map { " (\(l10n.buildLabel) \($0))" } ?? "")
+    }
+
     @Published private var controllerReady = false
     @Published private var automaticPreference = false
     @Published private var pendingUpdate: PendingUpdate?
@@ -77,12 +86,13 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
             xctestLoaded: NSClassFromString("XCTestCase") != nil
         )
         self.init(logger: logger, controller: nil, makeController: supported ? { delegate in
-            SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: delegate, userDriverDelegate: nil)
+            SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: delegate, userDriverDelegate: delegate)
         } : nil)
         configure(for: status)
     }
 
     func configure(for status: LicenseStatus) {
+        if !status.permitsAutomaticUpdates { loginReminder = .none }
         guard Distribution.official, status != .openSourceBuild else {
             mode = .disabled
             clearAvailableUpdate()
@@ -112,7 +122,7 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
         self.defaults = defaults
         self.dismissedUpdateVersion = defaults.string(forKey: Self.dismissedVersionKey)
         self.currentVersion = currentVersion
-        self.versionLabel = "v\(currentVersion)" + (build.map { " (Build \($0))" } ?? "")
+        self.build = build
         super.init()
         if let controller { attach(controller) }
     }
@@ -153,6 +163,7 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
 
     func checkForUpdates() {
         guard canCheckForUpdates else { return }
+        loginReminder = .none
         startIfNeeded()
         guard controllerReady, let controller else { return }
         // Sparkle can re-enable the button while its checking or download UI is open.
@@ -169,6 +180,57 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate {
         guard mode != .disabled else { return }
         recordUpdate(displayVersion: item.displayVersionString, version: item.versionString,
                      notes: item.itemDescription)
+    }
+
+    // Sparkle can activate an accessory app at launch. Only defer that specific
+    // alert at login. All other scheduled checks keep Sparkle's native behavior.
+    func beginSilentLogin(hasActiveWindow: @escaping @MainActor () -> Bool) {
+        guard mode == .automatic else { return }
+        self.hasActiveWindow = hasActiveWindow
+        loginReminder = .silent
+    }
+
+    var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    func shouldShowScheduledUpdate(immediateFocus: Bool) -> Bool {
+        !(loginReminder == .silent && immediateFocus)
+    }
+
+    func standardUserDriverShouldHandleShowingScheduledUpdate(
+        _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool
+    ) -> Bool {
+        shouldShowScheduledUpdate(immediateFocus: immediateFocus)
+    }
+
+    func standardUserDriverWillHandleShowingUpdate(
+        _ handleShowingUpdate: Bool, forUpdate item: SUAppcastItem, state: SPUUserUpdateState
+    ) {
+        if !handleShowingUpdate && !state.userInitiated { deferLoginReminder() }
+    }
+
+    func deferLoginReminder() {
+        // A manual check or session completion may already have consumed it.
+        guard loginReminder == .silent || loginReminder == .foreground else { return }
+        loginReminder = .deferred
+        // Sparkle delivers the delegate callback one turn later. The user may
+        // have opened a window in between the decision and this callback.
+        resumeLoginReminderIfActive()
+    }
+
+    func resumeLoginReminderIfActive() {
+        guard loginReminder == .silent || loginReminder == .deferred, hasActiveWindow() else { return }
+        if loginReminder == .silent {
+            loginReminder = .foreground
+            return
+        }
+        // Hiding the menu icon or dismissing the pill must not strand a session.
+        guard mode == .automatic, sessionInProgress, canCheckForUpdates else { return }
+        loginReminder = .none
+        controller?.showInFocus()
+    }
+
+    func standardUserDriverWillFinishUpdateSession() {
+        loginReminder = .none
     }
 
     func updaterDidNotFindUpdate(_ updater: SPUUpdater) {

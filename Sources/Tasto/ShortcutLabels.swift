@@ -2,23 +2,23 @@ import Carbon
 import Foundation
 
 extension ShortcutBinding {
-    var compactLabel: String {
-        modifiers.symbols + trigger.label
+    func compactLabel(using l10n: L10n) -> String {
+        modifiers.symbols + trigger.label(using: l10n)
     }
 }
 
 private extension ShortcutTrigger {
-    var label: String {
+    func label(using l10n: L10n) -> String {
         switch self {
         case .mediaKey(let command):
             switch command {
-            case .volumeUp: return "Vol+"
-            case .volumeDown: return "Vol−"
-            case .mute: return "Mute"
+            case .volumeUp: return l10n.volumeUpKey
+            case .volumeDown: return l10n.volumeDownKey
+            case .mute: return l10n.muteKey
             case .playPause: return "⏯︎"
             case .previousTrack: return "⏮︎"
             case .nextTrack: return "⏭︎"
-            default: return command.shortLabel
+            default: return l10n.commandLabel(command)
             }
         case .virtualKey(let code):
             if let functionNumber { return "F\(functionNumber)" }

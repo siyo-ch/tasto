@@ -1,8 +1,16 @@
 import Foundation
+import CoreServices
 import ServiceManagement
 
 @MainActor
 final class LaunchAtLoginController: ObservableObject {
+    // Read the launch event during applicationDidFinishLaunching. Registration
+    // alone says nothing about whether this particular launch was automatic.
+    nonisolated static func isLoginLaunch(_ event: NSAppleEventDescriptor?) -> Bool {
+        event?.eventClass == kCoreEventClass && event?.eventID == kAEOpenApplication
+            && event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+    }
+
     @Published private(set) var isEnabled: Bool = false
     @Published private(set) var requiresApproval: Bool = false
     @Published private(set) var statusError: String?

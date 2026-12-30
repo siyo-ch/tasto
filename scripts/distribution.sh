@@ -23,6 +23,8 @@ configure_distribution() {
 stage_distribution_plist() {
   local plist="$1/Contents/Info.plist"
   cp "$ROOT_DIR/Resources/Info.plist" "$plist"
+  mkdir -p "$1/Contents/Resources/ko.lproj"
+  cp "$ROOT_DIR/Resources/ko.lproj/InfoPlist.strings" "$1/Contents/Resources/ko.lproj/"
   [[ "${TASTO_OFFICIAL_BUILD:-0}" == 1 ]] || return 0
   plutil -insert TastoDistributionChannel -string official "$plist"
   plutil -insert TastoLicenseProductSHA256 -string "$TASTO_LICENSE_PRODUCT_SHA256" "$plist"

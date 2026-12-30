@@ -2,8 +2,66 @@ import SwiftUI
 import AppKit
 import Combine
 
+extension UserDefaults {
+    var tastoShowInMenuBar: Bool {
+        get { object(forKey: "tasto.showInMenuBar") as? Bool ?? true }
+        set { set(newValue, forKey: "tasto.showInMenuBar") }
+    }
+}
+
+@MainActor
+final class MenuBarVisibility: ObservableObject {
+    private let defaults: UserDefaults
+    @Published private var visible: Bool
+    private var pendingInsertion: Bool?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        visible = defaults.tastoShowInMenuBar
+    }
+
+    // Settings apply immediately and supersede any queued status item change.
+    var showInMenuBar: Bool {
+        get { visible }
+        set {
+            if pendingInsertion != nil { pendingInsertion = newValue }
+            guard visible != newValue else { return }
+            visible = newValue
+            defaults.tastoShowInMenuBar = newValue
+        }
+    }
+
+    // MenuBarExtra writes back during scene updates. Coalesce the whole batch,
+    // including a reversal to the current value, before publishing anything.
+    var isInserted: Bool {
+        get { visible }
+        set {
+            if pendingInsertion != nil {
+                pendingInsertion = newValue
+                return
+            }
+            guard visible != newValue else { return }
+            pendingInsertion = newValue
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let latest = self.pendingInsertion else { return }
+                self.pendingInsertion = nil
+                self.showInMenuBar = latest
+            }
+        }
+    }
+}
+
 @MainActor
 final class TastoCoordinator: ObservableObject {
+    lazy var windows = WindowLifecycle(application: NSApplication.shared) { [unowned self] in
+        TastoAppWindow(deck: remoteDeck(.window))
+    }
+
+    func remoteDeck(_ surface: RemoteSurface) -> RemoteDeckView {
+        RemoteDeckView(surface: surface, coordinator: self, license: license, hid: hid,
+                       hotkeys: hotkeys, launchAtLogin: launchAtLogin)
+    }
+
     let logger: LogStore
     let hid: ClassicHIDTransport
     let hud = FloatingHUDController()
@@ -32,10 +90,35 @@ final class TastoCoordinator: ObservableObject {
     private let settingsWindowController = SettingsWindowController()
     weak var menuBarAnchor: NSView?
     lazy var manualUpdates = ManualUpdatePresenter(updater: updater, dismissMenu: { [weak self] in
-        guard let popover = self?.menuBarAnchor?.window, popover.isVisible else { return false }
+        self?.dismissMenu() ?? false
+    })
+
+    private func dismissMenu() -> Bool {
+        guard let popover = menuBarAnchor?.window, popover.isVisible else { return false }
         popover.orderOut(nil)
         return true
-    })
+    }
+
+    func reopenWindow() {
+        afterDismissingMenu { $0.windows.reopen() }
+    }
+
+    func openMainWindow() {
+        let screen = menuBarAnchor?.window?.screen
+        afterDismissingMenu { $0.windows.showMain(on: screen) }
+    }
+
+    private func afterDismissingMenu(_ action: @escaping (TastoCoordinator) -> Void) {
+        guard !hasShutDown else { return }
+        if dismissMenu() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.hasShutDown else { return }
+                action(self)
+            }
+        } else {
+            action(self)
+        }
+    }
 
     func presentActivation() {
         guard license.status.canActivate else { return }
@@ -53,6 +136,7 @@ final class TastoCoordinator: ObservableObject {
     }
 
     func openSettingsWindow(tab: SettingsTab? = nil) {
+        guard !hasShutDown else { return }
         if let tab { selectedSettingsTab = tab }
 
         // A native menu may temporarily own key focus during Customize Shortcuts.
@@ -64,7 +148,7 @@ final class TastoCoordinator: ObservableObject {
             source.orderOut(nil)
             // Let menu tracking finish restoring focus before making Settings key.
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, !self.hasShutDown else { return }
                 self.settingsWindowController.show(for: self, on: screen)
             }
         } else {
@@ -95,6 +179,7 @@ final class TastoCoordinator: ObservableObject {
             UserDefaults.standard.set(showHUD, forKey: Self.showHUDDefaultsKey)
         }
     }
+    let menuBar = MenuBarVisibility()
     @Published var hasCompletedOnboarding: Bool {
         didSet {
             UserDefaults.standard.set(hasCompletedOnboarding, forKey: Self.onboardingCompletedDefaultsKey)
@@ -185,8 +270,12 @@ final class TastoCoordinator: ObservableObject {
     }
 
     var activeControlLabel: String {
+        activeControlLabel(using: L10n())
+    }
+
+    func activeControlLabel(using l10n: L10n) -> String {
         if isBroadcastActive {
-            return L10n().allConnectedTargetLabel(count: hid.connectedCount)
+            return l10n.allConnectedTargetLabel(count: hid.connectedCount)
         }
         if let addr = effectiveTargetAddresses.first,
            let dev = hid.connectedDevices.first(where: { $0.id == addr }) {
@@ -279,6 +368,7 @@ final class TastoCoordinator: ObservableObject {
             .sink { [weak self] _ in
                 self?.hid.refreshPairedDevices()
                 self?.launchAtLogin.refresh()
+                self?.updater.resumeLoginReminderIfActive()
             }
             .store(in: &cancellables)
 
@@ -350,7 +440,7 @@ final class TastoCoordinator: ObservableObject {
         } else {
             broadcastToAllConnected = true
         }
-        logger.log(.hotkey, "Target switched to \(activeControlLabel)")
+        logger.log(.hotkey, "Target switched to \(activeControlLabel(using: L10n(language: .english)))")
         if showHUD { hud.showTarget(deviceName: activeControlLabel) }
     }
 
@@ -475,17 +565,46 @@ final class TastoCoordinator: ObservableObject {
     }
 }
 
+@MainActor
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
-    weak var coordinator: TastoCoordinator?
+    // Login items run even when the menu bar icon is disabled.
+    lazy var coordinator = TastoCoordinator()
+    private var keyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        _ = coordinator.hotkeys
+        // An agent has no dependable main menu for key equivalents. Listen only
+        // to this app's events and leave shortcut recording to the recorder.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak coordinator] event in
+            guard let coordinator, coordinator.hotkeys.recording == nil else { return event }
+            let handled = coordinator.windows.handleKeyEquivalent(
+                event.charactersIgnoringModifiers, modifiers: event.modifierFlags, isRepeat: event.isARepeat
+            ) {
+                coordinator.openSettingsWindow()
+            }
+            return handled ? nil : event
+        }
+        coordinator.windows.didFinishLaunching(with: event) {
+            coordinator.updater.beginSilentLogin { [weak windows = coordinator.windows] in
+                NSApp.isActive && windows?.hasKeyWindow == true
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        coordinator.reopenWindow()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated {
-            coordinator?.shutdown()
-        }
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        coordinator.windows.terminate()
+        coordinator.shutdown()
     }
 }
 
@@ -507,56 +626,27 @@ private struct MenuBarStatusIcon: View {
 
 struct TastoApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
-    @StateObject private var coordinator = TastoCoordinator()
 
     var body: some Scene {
-        WindowGroup("Tasto", id: "main") {
-            RemoteDeckView(
-                surface: .window,
-                coordinator: coordinator,
-                license: coordinator.license,
-                hid: coordinator.hid,
-                hotkeys: coordinator.hotkeys,
-                launchAtLogin: coordinator.launchAtLogin
-            )
-            .onAppear {
-                appDelegate.coordinator = coordinator
-                _ = coordinator.hotkeys
-            }
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
-        .commands { SettingsCommands(coordinator: coordinator) }
+        TastoScenes(coordinator: appDelegate.coordinator, menuBar: appDelegate.coordinator.menuBar)
+    }
+}
 
-        MenuBarExtra {
-            RemoteDeckView(
-                surface: .popover,
-                coordinator: coordinator,
-                license: coordinator.license,
-                hid: coordinator.hid,
-                hotkeys: coordinator.hotkeys,
-                launchAtLogin: coordinator.launchAtLogin
-            )
-            .onAppear {
-                appDelegate.coordinator = coordinator
-                _ = coordinator.hotkeys
-            }
+private struct TastoScenes: Scene {
+    @ObservedObject var coordinator: TastoCoordinator
+    @ObservedObject var menuBar: MenuBarVisibility
+
+    var body: some Scene {
+        // A MenuBarExtra-only app can terminate when its last status item is removed.
+        // Keep a non-launching scene while AppKit owns both real windows.
+        Settings { EmptyView() }
+            .commandsRemoved()
+
+        MenuBarExtra(isInserted: $menuBar.isInserted) {
+            coordinator.remoteDeck(.popover)
         } label: {
             MenuBarStatusIcon(hid: coordinator.hid)
         }
         .menuBarExtraStyle(.window)
-    }
-}
-
-private struct SettingsCommands: Commands {
-    @ObservedObject var coordinator: TastoCoordinator
-
-    var body: some Commands {
-        CommandGroup(replacing: .appSettings) {
-            Button(L10n().tabSettings + "…") {
-                coordinator.openSettingsWindow()
-            }
-            .keyboardShortcut(",", modifiers: .command)
-        }
     }
 }

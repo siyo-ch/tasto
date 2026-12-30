@@ -8,11 +8,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private weak var hostingView: NSHostingView<SettingsDialogView>?
 
     func show(for coordinator: TastoCoordinator, on screen: NSScreen?) {
-        let window = self.window ?? makeWindow(on: screen)
+        let window = self.window ?? makeWindow()
         self.window = window
         if hostingView == nil, let container = window.contentView {
             let rootView = SettingsDialogView(
                 coordinator: coordinator,
+                menuBar: coordinator.menuBar,
                 license: coordinator.license,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
@@ -28,27 +29,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             container.addSubview(host)
             self.hostingView = host
         }
-        NSApp.activate(ignoringOtherApps: true)
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
-        window.orderFrontRegardless()
+        coordinator.windows.showSettings(window, on: screen)
     }
 
-    private func makeWindow(on screen: NSScreen?) -> NSWindow {
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: Self.size),
-            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
+    private func makeWindow() -> NSWindow {
+        let window = TastoAppWindow(title: L10n().settingsWindowTitle, size: Self.size)
         window.delegate = self
-        window.title = L10n().settingsWindowTitle
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.titlebarSeparatorStyle = .none
-        window.isMovableByWindowBackground = true
-        window.isReleasedWhenClosed = false
-        window.standardWindowButton(.zoomButton)?.isEnabled = false
 
         let backdrop = NSVisualEffectView(frame: NSRect(origin: .zero, size: Self.size))
         backdrop.material = .hudWindow
@@ -58,15 +44,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.contentView = backdrop
         window.setContentSize(Self.size)
 
-        if let visible = screen?.visibleFrame {
-            let origin = NSPoint(
-                x: (visible.midX - window.frame.width / 2).rounded(),
-                y: (visible.midY - window.frame.height / 2).rounded()
-            )
-            window.setFrameOrigin(origin)
-        } else {
-            window.center()
-        }
         return window
     }
 
@@ -110,6 +87,7 @@ enum SettingsTab: Hashable, CaseIterable {
 
 struct SettingsDialogView: View {
     @ObservedObject var coordinator: TastoCoordinator
+    @ObservedObject var menuBar: MenuBarVisibility
     @ObservedObject var license: LicenseManager
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
@@ -122,13 +100,13 @@ struct SettingsDialogView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    @State private var hoveredTab: SettingsTab?
     @State private var copiedLogsRecently = false
     @State private var awaitingManualRefresh = false
     @State private var feedback: ChipFeedbackKind?
     @State private var deactivationError: LicenseFailure?
 
     private var tab: SettingsTab { coordinator.selectedSettingsTab }
+    private var showsSupporterFooter: Bool { tab == .general && license.status == .legacyComplimentary }
     private var l10n: L10n { L10n(locale: locale) }
     private var palette: TastoPalette {
         TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
@@ -136,17 +114,22 @@ struct SettingsDialogView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            sidebar
+            SettingsSidebar(
+                tab: $coordinator.selectedSettingsTab, isConnected: hid.isReadyToSend,
+                version: updater.currentVersion, logCount: logger.entries.count,
+                l10n: l10n, palette: palette
+            )
             palette.hairline
                 .frame(width: 0.75)
                 .frame(maxHeight: .infinity)
-            VStack(alignment: .leading, spacing: 16) {
+            SettingsContentColumn(showsSupporterFooter: showsSupporterFooter) {
                 pageHeader
+            } content: {
                 if tab == .logs {
                     console
                 } else {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: showsSupporterFooter ? 24 : 14) {
                             switch tab {
                             case .general: general
                             case .shortcuts: shortcuts
@@ -160,10 +143,6 @@ struct SettingsDialogView: View {
                     .id(tab)
                 }
             }
-            .padding(.top, 42)
-            .padding(.horizontal, 24)
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .frame(width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
         .ignoresSafeArea()
@@ -192,18 +171,46 @@ struct SettingsDialogView: View {
         }
         .onDisappear { hotkeys.cancelRecording() }
     }
+}
 
-    private var sidebar: some View {
+struct SettingsContentColumn<Header: View, Content: View>: View {
+    let showsSupporterFooter: Bool
+    @ViewBuilder let header: Header
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: showsSupporterFooter ? 14 : 16) {
+            header
+            content
+        }
+        .padding(.top, 42)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+struct SettingsSidebar: View {
+    @Binding var tab: SettingsTab
+    let isConnected: Bool
+    let version: String
+    let logCount: Int
+    let l10n: L10n
+    let palette: TastoPalette
+
+    @State private var hoveredTab: SettingsTab?
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                TastoMark(isConnected: hid.isReadyToSend, size: 32)
+                TastoMark(isConnected: isConnected, size: 32)
                 VStack(alignment: .leading, spacing: 1.5) {
                     Text("Tasto")
                         .font(.system(size: 14, weight: .semibold))
                         .tracking(-0.1)
                         .foregroundStyle(palette.textPrimary)
                         .lineLimit(1)
-                    Text(l10n.sidebarVersionLabel(updater.currentVersion))
+                    Text(l10n.sidebarVersionLabel(version))
                         .font(.system(size: 11.5, weight: .regular))
                         .monospacedDigit()
                         .foregroundStyle(palette.textSecondary)
@@ -237,7 +244,7 @@ struct SettingsDialogView: View {
         let selected = item == tab
         let rowShape = RoundedRectangle(cornerRadius: TastoLayout.nestedRadius, style: .continuous)
         return Button {
-            coordinator.selectedSettingsTab = item
+            tab = item
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: item.symbol)
@@ -251,7 +258,7 @@ struct SettingsDialogView: View {
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if item == .logs {
-                    Text(logger.entries.count.formatted())
+                    Text(logCount.formatted())
                         .font(.system(size: 10.5, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(selected ? palette.accent : palette.textSecondary)
@@ -286,7 +293,9 @@ struct SettingsDialogView: View {
             else if hoveredTab == item { hoveredTab = nil }
         }
     }
+}
 
+extension SettingsDialogView {
     private var pageHeader: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2.5) {
@@ -323,10 +332,12 @@ struct SettingsDialogView: View {
         .padding(.horizontal, 2)
     }
 
+    private static let cardHorizontalInset: CGFloat = 16
+
     private func card(@ViewBuilder content: () -> some View) -> some View {
         let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
         return VStack(alignment: .leading, spacing: 0, content: content)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Self.cardHorizontalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(shape.fill(palette.sectionFill))
             .clipShape(shape)
@@ -354,7 +365,7 @@ struct SettingsDialogView: View {
             Spacer(minLength: 0)
             controls()
         }
-        .padding(.vertical, 13)
+        .padding(.vertical, showsSupporterFooter ? 15 : 13)
     }
 
     private func toggle(_ title: String, _ binding: Binding<Bool>) -> some View {
@@ -414,11 +425,17 @@ struct SettingsDialogView: View {
                 capsule(l10n.hudPreview, action: coordinator.previewHUD)
                 toggle(l10n.hudSettingTitle, $coordinator.showHUD)
             }
+            divider
+            row(l10n.showInMenuBarTitle, l10n.showInMenuBarSubtitle) {
+                toggle(l10n.showInMenuBarTitle, $menuBar.showInMenuBar)
+            }
         }
-        card { licenseCard }
+        if !showsSupporterFooter {
+            card { licenseContent }
+        }
         card {
             if license.status.permitsAutomaticUpdates {
-                row(l10n.updatesTitle, updater.versionLabel) {
+                row(l10n.updatesTitle, updater.versionLabel(using: l10n)) {
                     capsule(l10n.updatesCheckAction, enabled: updater.canCheckForUpdates,
                             action: coordinator.manualUpdates.checkForUpdates)
                 }
@@ -432,7 +449,7 @@ struct SettingsDialogView: View {
                 }
             } else if license.status == .openSourceBuild {
                 row(l10n.updatesTitle, l10n.sourceUpdates) {
-                    Text(updater.versionLabel)
+                    Text(updater.versionLabel(using: l10n))
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -443,17 +460,41 @@ struct SettingsDialogView: View {
                 }
             }
         }
+        if showsSupporterFooter {
+            licenseContent.padding(.horizontal, Self.cardHorizontalInset)
+        }
     }
 
-    private var licenseCard: some View {
+    private var supporterGradient: LinearGradient {
+        // Round the palette's three-decimal components to 8-bit sRGB before interpolating.
+        func roundedAccent(_ color: Color) -> Color {
+            let rgb = color.resolve(in: EnvironmentValues())
+            func channel(_ value: Float) -> Double { (Double(value) * 255).rounded() / 255 }
+            return Color(red: channel(rgb.red), green: channel(rgb.green), blue: channel(rgb.blue))
+        }
+
+        return LinearGradient(
+            colors: palette.isDark
+                ? [.white, roundedAccent(palette.accent)]
+                : [palette.textPrimary, Color(red: 8 / 255, green: 100 / 255, blue: 18 / 255)],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+
+    private var licenseContent: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 12) {
                 Text(l10n.licenseTitle)
                     .font(.system(size: 13, weight: .semibold))
                 Spacer(minLength: 0)
-                Text(l10n.licenseState(license.status))
+                let value = Text(l10n.licenseState(license.status))
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(license.status == .trialExpired ? palette.textPrimary : palette.accent)
+                if showsSupporterFooter {
+                    value.foregroundStyle(supporterGradient)
+                } else {
+                    value.foregroundStyle(license.status == .trialExpired ? palette.textPrimary : palette.accent)
+                }
             }
             if case .trial = license.status {
                 Text(l10n.trialHint)
@@ -489,7 +530,7 @@ struct SettingsDialogView: View {
                 }
             }
         }
-        .padding(.vertical, 13)
+        .padding(.vertical, showsSupporterFooter ? 4 : 13)
     }
 
     private var loginSubtitle: String {
@@ -582,7 +623,7 @@ struct SettingsDialogView: View {
                             Image(systemName: command.symbolName)
                                 .font(.system(size: 11.5, weight: .semibold))
                         case .virtualKey:
-                            Text(binding.compactLabel)
+                            Text(binding.compactLabel(using: l10n))
                         }
                     } else {
                         Text(l10n.recordShortcut)
@@ -603,7 +644,7 @@ struct SettingsDialogView: View {
             }
             .buttonStyle(.plain)
             .disabled(license.status == .trialExpired)
-            .accessibilityLabel(title + " " + (recording ? l10n.pressKeys : binding?.compactLabel ?? l10n.recordShortcut))
+            .accessibilityLabel(title + " " + (recording ? l10n.pressKeys : binding?.compactLabel(using: l10n) ?? l10n.recordShortcut))
 
             ZStack {
                 if binding != nil {

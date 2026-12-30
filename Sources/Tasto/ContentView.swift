@@ -134,7 +134,6 @@ struct RemoteDeckView: View {
             .padding(.bottom, TastoLayout.outerPadding)
         }
         .frame(width: TastoLayout.windowWidth, alignment: .top)
-        .padding(.top, surface == .window ? -26 : 0)
         .fixedSize(horizontal: false, vertical: true)
         .background {
             if surface == .popover {
@@ -143,21 +142,12 @@ struct RemoteDeckView: View {
                         .background(MenuBarWindowAnchor(coordinator: coordinator))
                 }
                 .allowsHitTesting(false)
-            } else {
-                MainWindowConfigurator()
-                    .allowsHitTesting(false)
             }
         }
         .background {
-            if reduceTransparency {
+            if reduceTransparency || surface == .window {
+                // The standalone window owns the full-frame glass material.
                 palette.windowTint.ignoresSafeArea()
-            } else if surface == .window {
-                ZStack {
-                    VisualEffectBackdrop(material: .hudWindow, blendingMode: .behindWindow)
-                    palette.windowTint
-                }
-                .allowsHitTesting(false)
-                .ignoresSafeArea()
             } else {
                 ZStack {
                     VisualEffectBackdrop(material: .popover, blendingMode: .behindWindow)
@@ -215,8 +205,19 @@ struct RemoteDeckView: View {
             if surface == .window {
                 Spacer(minLength: 58).frame(maxWidth: windowControlsWidth)
             }
-            brandLockup(palette: palette)
-                .frame(maxWidth: .infinity, alignment: surface == .window ? .center : .leading)
+            Group {
+                if surface == .popover {
+                    Button(action: coordinator.openMainWindow) {
+                        brandLockup(palette: palette).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.openMainWindow)
+                    .accessibilityLabel(l10n.openMainWindow)
+                } else {
+                    brandLockup(palette: palette)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: surface == .window ? .center : .leading)
 
             TastoGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
@@ -246,7 +247,7 @@ struct RemoteDeckView: View {
         }
         .padding(.horizontal, TastoLayout.outerPadding)
         .frame(height: 44)
-        .padding(.top, surface == .window ? 0 : 4)
+        .padding(.top, 4)
     }
 
     private func brandLockup(palette: TastoPalette) -> some View {
@@ -568,7 +569,7 @@ struct RemoteDeckView: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Close")
+                    .accessibilityLabel(l10n.close)
                 }
             }
 
@@ -741,17 +742,18 @@ struct RemoteDeckView: View {
 
     private func remoteDeckTray(palette: TastoPalette, l10n: L10n) -> some View {
         let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
+        let target = isConnected ? coordinator.activeControlLabel(using: l10n) : l10n.remoteStandby
 
         return VStack(spacing: 8) {
             // Stable target device title (never changes when adjusting volume)
             HStack(spacing: 8) {
-                Text(isConnected ? coordinator.activeControlLabel : l10n.remoteStandby)
+                Text(target)
                     .font(.system(size: isConnected ? 12.5 : 10.5, weight: .semibold))
                     .tracking(isConnected ? -0.1 : 0.7)
                     .foregroundStyle(isConnected ? palette.textPrimary : palette.textTertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .help(isConnected ? coordinator.activeControlLabel : l10n.remoteStandby)
+                    .help(target)
 
                 Spacer(minLength: 8)
 
@@ -858,7 +860,7 @@ struct RemoteDeckView: View {
                         NativePopupMenuButton(
                             entries: {
                                 HotkeyModifier.allCases.map { mod in
-                                    .item(title: mod.rawValue, isChecked: hotkeys.shortcuts.activePreset == mod) {
+                                    .item(title: l10n.modifierName(mod), isChecked: hotkeys.shortcuts.activePreset == mod) {
                                         hotkeys.applyPreset(mod)
                                     }
                                 } + [
@@ -877,12 +879,12 @@ struct RemoteDeckView: View {
                                     }
                                 } else {
                                     ForEach([HotkeyAction.volumeUp, .volumeDown]) { action in
-                                        let binding = hotkeys.shortcuts[action]
-                                        KeycapBadge(binding?.compactLabel ?? "—", isAccent: active && binding != nil, interactive: true)
+                                        let label = hotkeys.shortcuts[action]?.compactLabel(using: l10n)
+                                        KeycapBadge(label ?? "—", isAccent: active && label != nil, interactive: true)
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.65)
                                             .frame(maxWidth: 66)
-                                            .accessibilityLabel(l10n.shortcutTitle(action) + " " + (binding?.compactLabel ?? "—"))
+                                            .accessibilityLabel(l10n.shortcutTitle(action) + " " + (label ?? "—"))
                                     }
                                 }
                             }
@@ -1114,6 +1116,7 @@ private struct FindMyDeviceRow: View {
                 .monospacedDigit()
                 .foregroundStyle(state.isFailed ? palette.caution : palette.textSecondary)
                 .lineLimit(1)
+                .minimumScaleFactor(state.isFailed ? 0.8 : 1)
                 .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

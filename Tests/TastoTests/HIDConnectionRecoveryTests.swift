@@ -153,12 +153,13 @@ final class HIDConnectionRecoveryTests: XCTestCase {
         let zh = L10n(language: .chinese)
         let en = L10n(language: .english)
         XCTAssertEqual(zh.restartRequiredHint, "蓝牙连接状态异常，请重启 Tasto 恢复")
-        XCTAssertEqual(en.restartRequiredHint, "Bluetooth session stuck · Restart Tasto")
+        XCTAssertEqual(en.restartRequiredHint, "Bluetooth session stuck, restart Tasto")
         XCTAssertEqual(zh.restartRequiredAction, "立即重启")
         XCTAssertEqual(en.restartRequiredAction, "Restart")
-        XCTAssertEqual(zh.deviceSubtitle(state: stuck, latencyMs: nil, isTargeted: false), "蓝牙状态异常 · 请重启 Tasto")
-        XCTAssertEqual(en.deviceSubtitle(state: stuck, latencyMs: nil, isTargeted: false), "Bluetooth stuck · Restart Tasto")
-        XCTAssertEqual(en.deviceSubtitle(state: .failed("other"), latencyMs: nil, isTargeted: false), "Failed · Check Bluetooth & retry")
+        XCTAssertEqual(zh.deviceSubtitle(state: stuck, latencyMs: nil, isTargeted: false), "蓝牙状态异常，请重启 Tasto")
+        XCTAssertEqual(en.deviceSubtitle(state: stuck, latencyMs: nil, isTargeted: false), "Bluetooth stuck, restart Tasto")
+        XCTAssertEqual(zh.deviceSubtitle(state: .failed("other"), latencyMs: nil, isTargeted: false), "连接失败，请检查蓝牙后重试")
+        XCTAssertEqual(en.deviceSubtitle(state: .failed("other"), latencyMs: nil, isTargeted: false), "Failed, check Bluetooth & retry")
     }
 
     func testExplicitControlErrorOnLiveFreshACLCanRetryButHasABound() {

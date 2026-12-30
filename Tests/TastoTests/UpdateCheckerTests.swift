@@ -154,7 +154,10 @@ final class UpdateCheckerTests: XCTestCase {
         let checker = UpdateChecker(
             logger: LogStore(), controller: controller, currentVersion: "1.2.3", build: "42"
         )
-        XCTAssertEqual(checker.versionLabel, "v1.2.3 (Build 42)")
+        for language in [AppLanguage.english, .chinese] {
+            XCTAssertEqual(checker.versionLabel(using: L10n(language: language)), "v1.2.3 (Build 42)")
+        }
+        XCTAssertEqual(checker.versionLabel(using: L10n(language: .korean)), "v1.2.3 (빌드 42)")
         XCTAssertTrue(checker.isAvailable)
         XCTAssertFalse(checker.canCheckForUpdates)
         checker.checkForUpdates()
@@ -267,6 +270,109 @@ final class UpdateCheckerTests: XCTestCase {
         controller.sessionInProgress = false
         checker.checkForUpdates()
         XCTAssertEqual(controller.checks, 2)
+    }
+
+    @MainActor
+    func testOnlyImmediateAccessoryRemindersAtLoginAreDeferred() async throws {
+        let controller = TestUpdateController()
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+        XCTAssertTrue(checker.supportsGentleScheduledUpdateReminders)
+        for selector in ["updater:didFindValidUpdate:",
+                         "standardUserDriverShouldHandleShowingScheduledUpdate:andInImmediateFocus:",
+                         "standardUserDriverWillHandleShowingUpdate:forUpdate:state:"] {
+            XCTAssertTrue(checker.responds(to: NSSelectorFromString(selector)))
+        }
+        for immediate in [true, false] {
+            XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: immediate))
+        }
+        let app = TestUpdateApplication()
+        checker.beginSilentLogin { app.active }
+        XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: false))
+        XCTAssertFalse(checker.shouldShowScheduledUpdate(immediateFocus: true))
+        app.becomeActive()
+        checker.resumeLoginReminderIfActive()
+        XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: true))
+        XCTAssertEqual(controller.focuses, 0)
+    }
+
+    @MainActor
+    func testDeferredLoginAlertReachesActiveWindowWithoutMenuOrBanner() async throws {
+        let controller = TestUpdateController()
+        let defaults = try isolatedDefaults()
+        defaults.tastoShowInMenuBar = false
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: defaults)
+        let app = TestUpdateApplication()
+        checker.beginSilentLogin { app.active }
+        controller.sessionInProgress = true
+        checker.recordUpdate(displayVersion: "2", version: "9", notes: nil)
+        checker.deferLoginReminder()
+        XCTAssertTrue(checker.shouldShowBanner)
+        checker.dismissBanner()
+        XCTAssertFalse(checker.shouldShowBanner)
+        checker.resumeLoginReminderIfActive()
+        XCTAssertEqual(controller.checks, 0)
+        XCTAssertEqual(controller.focuses, 0)
+        app.becomeActive()
+        checker.resumeLoginReminderIfActive()
+        checker.resumeLoginReminderIfActive()
+        XCTAssertEqual(controller.checks, 0)
+        XCTAssertEqual(controller.focuses, 1)
+    }
+
+    @MainActor
+    func testDelayedLoginCallbackAndManualCheckNeverPresentTheSameSessionTwice() async throws {
+        for manual in [false, true] {
+            let controller = TestUpdateController()
+            let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+            let app = TestUpdateApplication()
+            checker.beginSilentLogin { app.active }
+            controller.sessionInProgress = true
+            if manual {
+                checker.deferLoginReminder()
+                checker.checkForUpdates()
+            }
+            app.becomeActive()
+            checker.resumeLoginReminderIfActive()
+            if !manual { checker.deferLoginReminder() }
+            checker.resumeLoginReminderIfActive()
+            XCTAssertEqual(controller.focuses, 1)
+            XCTAssertEqual(controller.checks, 0)
+        }
+    }
+
+    @MainActor
+    func testLateLoginCallbackCannotOvertakeManualCheckOrTrialRestriction() async throws {
+        for manual in [true, false] {
+            let controller = TestUpdateController()
+            let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+            checker.beginSilentLogin { true }
+            controller.sessionInProgress = true
+            if manual {
+                checker.checkForUpdates()
+            } else {
+                checker.configure(for: .trialExpired)
+                XCTAssertFalse(checker.permits(.updatesInBackground))
+            }
+            checker.deferLoginReminder()
+            checker.resumeLoginReminderIfActive()
+            XCTAssertEqual(controller.focuses, manual ? 1 : 0)
+            XCTAssertEqual(controller.checks, 0)
+        }
+    }
+
+    @MainActor
+    func testCompletedLoginReminderCannotRefocusALaterSession() async throws {
+        let controller = TestUpdateController()
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: try isolatedDefaults())
+        let app = TestUpdateApplication()
+        checker.beginSilentLogin { app.active }
+        controller.sessionInProgress = true
+        checker.deferLoginReminder()
+        checker.standardUserDriverWillFinishUpdateSession()
+        app.becomeActive()
+        checker.resumeLoginReminderIfActive()
+        XCTAssertEqual(controller.focuses, 0)
+        XCTAssertEqual(controller.checks, 0)
     }
 
     @MainActor
