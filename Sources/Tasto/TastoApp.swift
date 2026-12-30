@@ -2,6 +2,55 @@ import SwiftUI
 import AppKit
 import Combine
 
+extension UserDefaults {
+    var tastoShowInMenuBar: Bool {
+        get { object(forKey: "tasto.showInMenuBar") as? Bool ?? true }
+        set { set(newValue, forKey: "tasto.showInMenuBar") }
+    }
+}
+
+@MainActor
+final class MenuBarVisibility: ObservableObject {
+    private let defaults: UserDefaults
+    @Published private var visible: Bool
+    private var pendingInsertion: Bool?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        visible = defaults.tastoShowInMenuBar
+    }
+
+    // Settings apply immediately and supersede any queued status item change.
+    var showInMenuBar: Bool {
+        get { visible }
+        set {
+            if pendingInsertion != nil { pendingInsertion = newValue }
+            guard visible != newValue else { return }
+            visible = newValue
+            defaults.tastoShowInMenuBar = newValue
+        }
+    }
+
+    // MenuBarExtra writes back during scene updates. Coalesce the whole batch,
+    // including a reversal to the current value, before publishing anything.
+    var isInserted: Bool {
+        get { visible }
+        set {
+            if pendingInsertion != nil {
+                pendingInsertion = newValue
+                return
+            }
+            guard visible != newValue else { return }
+            pendingInsertion = newValue
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let latest = self.pendingInsertion else { return }
+                self.pendingInsertion = nil
+                self.showInMenuBar = latest
+            }
+        }
+    }
+}
+
 @MainActor
 final class TastoCoordinator: ObservableObject {
     let windows = WindowLifecycle(application: NSApplication.shared)
@@ -113,6 +162,7 @@ final class TastoCoordinator: ObservableObject {
             UserDefaults.standard.set(showHUD, forKey: Self.showHUDDefaultsKey)
         }
     }
+    let menuBar = MenuBarVisibility()
     @Published var hasCompletedOnboarding: Bool {
         didSet {
             UserDefaults.standard.set(hasCompletedOnboarding, forKey: Self.onboardingCompletedDefaultsKey)
@@ -544,13 +594,15 @@ struct TastoApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
 
     var body: some Scene {
-        TastoScenes(coordinator: appDelegate.coordinator, windows: appDelegate.coordinator.windows)
+        TastoScenes(coordinator: appDelegate.coordinator, windows: appDelegate.coordinator.windows,
+                    menuBar: appDelegate.coordinator.menuBar)
     }
 }
 
 private struct TastoScenes: Scene {
     @ObservedObject var coordinator: TastoCoordinator
     @ObservedObject var windows: WindowLifecycle
+    @ObservedObject var menuBar: MenuBarVisibility
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
@@ -573,7 +625,7 @@ private struct TastoScenes: Scene {
         .windowResizability(.contentSize)
         .commands { SettingsCommands(coordinator: coordinator) }
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: $menuBar.isInserted) {
             RemoteDeckView(
                 surface: .popover,
                 coordinator: coordinator,

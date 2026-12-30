@@ -296,6 +296,30 @@ final class UpdateCheckerTests: XCTestCase {
     }
 
     @MainActor
+    func testDeferredLoginAlertReachesActiveWindowWithoutMenuOrBanner() async throws {
+        let controller = TestUpdateController()
+        let defaults = try isolatedDefaults()
+        defaults.tastoShowInMenuBar = false
+        let checker = UpdateChecker(logger: LogStore(), controller: controller, defaults: defaults)
+        let app = TestUpdateApplication()
+        checker.beginSilentLogin { app.active }
+        controller.sessionInProgress = true
+        checker.recordUpdate(displayVersion: "2", version: "9", notes: nil)
+        checker.deferLoginReminder()
+        XCTAssertTrue(checker.shouldShowBanner)
+        checker.dismissBanner()
+        XCTAssertFalse(checker.shouldShowBanner)
+        checker.resumeLoginReminderIfActive()
+        XCTAssertEqual(controller.checks, 0)
+        XCTAssertEqual(controller.focuses, 0)
+        app.becomeActive()
+        checker.resumeLoginReminderIfActive()
+        checker.resumeLoginReminderIfActive()
+        XCTAssertEqual(controller.checks, 0)
+        XCTAssertEqual(controller.focuses, 1)
+    }
+
+    @MainActor
     func testDelayedLoginCallbackAndManualCheckNeverPresentTheSameSessionTwice() async throws {
         for manual in [false, true] {
             let controller = TestUpdateController()

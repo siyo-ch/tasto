@@ -13,6 +13,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         if hostingView == nil, let container = window.contentView {
             let rootView = SettingsDialogView(
                 coordinator: coordinator,
+                menuBar: coordinator.menuBar,
                 license: coordinator.license,
                 hid: coordinator.hid,
                 hotkeys: coordinator.hotkeys,
@@ -109,6 +110,7 @@ enum SettingsTab: Hashable, CaseIterable {
 
 struct SettingsDialogView: View {
     @ObservedObject var coordinator: TastoCoordinator
+    @ObservedObject var menuBar: MenuBarVisibility
     @ObservedObject var license: LicenseManager
     @ObservedObject var hid: ClassicHIDTransport
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
@@ -412,6 +414,10 @@ struct SettingsDialogView: View {
             row(l10n.hudSettingTitle, l10n.hudSettingSubtitle) {
                 capsule(l10n.hudPreview, action: coordinator.previewHUD)
                 toggle(l10n.hudSettingTitle, $coordinator.showHUD)
+            }
+            divider
+            row(l10n.showInMenuBarTitle, l10n.showInMenuBarSubtitle) {
+                toggle(l10n.showInMenuBarTitle, $menuBar.showInMenuBar)
             }
         }
         card { licenseCard }

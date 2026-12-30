@@ -1,7 +1,17 @@
 import AppKit
 import CoreServices
+import SwiftUI
 import XCTest
 @testable import Tasto
+
+private final class RecordingMenuDefaults: UserDefaults {
+    var writes: [Bool] = []
+
+    override func set(_ value: Bool, forKey key: String) {
+        if key == "tasto.showInMenuBar" { writes.append(value) }
+        super.set(value, forKey: key)
+    }
+}
 
 @MainActor
 private final class TestWindow: NSObject, TastoWindow {
@@ -79,6 +89,91 @@ final class WindowLifecycleTests: XCTestCase {
         let data = try Data(contentsOf: root.appendingPathComponent("Resources/Info.plist"))
         let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
         XCTAssertEqual(info?["LSUIElement"] as? Bool, true)
+    }
+
+    @MainActor
+    func testMenuBarExtraFeedbackPublishesOnlyRealChangesAfterViewUpdate() async throws {
+        let suite = "com.tasto.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(RecordingMenuDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = WindowFixture()
+        for initial in [true, false] {
+            defaults.tastoShowInMenuBar = initial
+            defaults.writes = []
+            let preference = MenuBarVisibility(defaults: defaults)
+            let bindings = ObservedObject(wrappedValue: preference).projectedValue
+            let setting = bindings.showInMenuBar
+            let insertion = bindings.isInserted
+            var publications = 0
+            let token = preference.objectWillChange.sink { publications += 1 }
+            defer { token.cancel() }
+
+            // SwiftUI synchronizes the status item while updating the scene.
+            for _ in 0..<50 { insertion.wrappedValue = initial }
+            setting.wrappedValue = initial
+            await app.settle()
+            XCTAssertEqual(publications, 0)
+            XCTAssertEqual(defaults.writes, [])
+            insertion.wrappedValue = !initial
+            insertion.wrappedValue = initial
+            for _ in 0..<5 { insertion.wrappedValue = !initial }
+            XCTAssertEqual(publications, 0, "Do not publish inside a scene update")
+            XCTAssertEqual(defaults.writes, [])
+            XCTAssertEqual(defaults.tastoShowInMenuBar, initial)
+            await app.settle()
+            XCTAssertEqual(publications, 1)
+            XCTAssertEqual(defaults.tastoShowInMenuBar, !initial)
+            XCTAssertEqual(defaults.writes, [!initial])
+            for _ in 0..<50 { insertion.wrappedValue = insertion.wrappedValue }
+            await app.settle()
+            XCTAssertEqual(publications, 1, "The changed value must settle without another refresh")
+            setting.wrappedValue = initial
+            XCTAssertEqual(defaults.tastoShowInMenuBar, initial, "Settings must still apply immediately")
+            insertion.wrappedValue = initial
+            await app.settle()
+            XCTAssertEqual(publications, 2)
+            XCTAssertEqual(defaults.writes, [!initial, initial])
+        }
+    }
+
+    @MainActor
+    func testLatestMenuBarWriteWinsAcrossRecreatedBindingsAndSettings() async throws {
+        let suite = "com.tasto.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(RecordingMenuDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = WindowFixture()
+        for initial in [true, false] {
+            for viaSettings in [false, true] {
+                defaults.tastoShowInMenuBar = initial
+                defaults.writes = []
+                let preference = MenuBarVisibility(defaults: defaults)
+                let setting = ObservedObject(wrappedValue: preference).projectedValue.showInMenuBar
+                var publications = 0
+                let token = preference.objectWillChange.sink { publications += 1 }
+                defer { token.cancel() }
+
+                ObservedObject(wrappedValue: preference).projectedValue.isInserted.wrappedValue = !initial
+                if viaSettings {
+                    setting.wrappedValue = !initial
+                    setting.wrappedValue = initial
+                } else {
+                    ObservedObject(wrappedValue: preference).projectedValue.isInserted.wrappedValue = initial
+                }
+                XCTAssertEqual(publications, viaSettings ? 2 : 0)
+                await app.settle()
+                XCTAssertEqual(setting.wrappedValue, initial)
+                XCTAssertEqual(defaults.tastoShowInMenuBar, initial)
+                XCTAssertEqual(publications, viaSettings ? 2 : 0)
+                XCTAssertEqual(defaults.writes, viaSettings ? [!initial, initial] : [])
+
+                // A preference selection also takes precedence if it repeats the saved value.
+                ObservedObject(wrappedValue: preference).projectedValue.isInserted.wrappedValue = !initial
+                setting.wrappedValue = initial
+                await app.settle()
+                XCTAssertEqual(publications, viaSettings ? 2 : 0)
+                XCTAssertEqual(defaults.writes, viaSettings ? [!initial, initial] : [])
+            }
+        }
     }
 
     @MainActor
@@ -448,5 +543,17 @@ final class WindowLifecycleTests: XCTestCase {
         XCTAssertEqual(app.windows.mainWindowRequest, 1)
         XCTAssertTrue(app.policies.isEmpty)
         XCTAssertEqual(app.activations, 0)
+    }
+
+    func testMenuBarPreferenceDefaultsOnAndPersistsBothChoices() throws {
+        let suite = "com.tasto.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(defaults.tastoShowInMenuBar)
+        XCTAssertNil(defaults.object(forKey: "tasto.showInMenuBar"))
+        for enabled in [false, true] {
+            defaults.tastoShowInMenuBar = enabled
+            XCTAssertEqual(UserDefaults(suiteName: suite)?.tastoShowInMenuBar, enabled)
+        }
     }
 }

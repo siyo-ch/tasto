@@ -257,6 +257,12 @@ struct L10n: Sendable {
     var launchAtLoginOpenSettings: String { t("去允许", "Approve") }
     var launchAtLoginMoveToAppsHint: String { t("请先将 Tasto 移至「应用程序」文件夹", "Move Tasto to Applications first") }
 
+    var showInMenuBarTitle: String { t("在菜单栏显示", "Show in Menu Bar") }
+    var showInMenuBarSubtitle: String {
+        t("隐藏图标后，快捷键和 HUD 仍可正常使用\n从「聚焦搜索」或「应用程序」重新打开 Tasto 即可唤回窗口",
+          "Shortcuts and the HUD still work when the icon is hidden\nReopen Tasto from Spotlight or Applications to bring back the window")
+    }
+
     // MARK: - License
 
     var licenseTitle: String { t("许可证", "License") }
