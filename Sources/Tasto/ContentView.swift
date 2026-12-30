@@ -145,15 +145,9 @@ struct RemoteDeckView: View {
             }
         }
         .background {
-            if reduceTransparency {
+            if reduceTransparency || surface == .window {
+                // The standalone window owns the full-frame glass material.
                 palette.windowTint.ignoresSafeArea()
-            } else if surface == .window {
-                ZStack {
-                    VisualEffectBackdrop(material: .hudWindow, blendingMode: .behindWindow)
-                    palette.windowTint
-                }
-                .allowsHitTesting(false)
-                .ignoresSafeArea()
             } else {
                 ZStack {
                     VisualEffectBackdrop(material: .popover, blendingMode: .behindWindow)
@@ -253,7 +247,7 @@ struct RemoteDeckView: View {
         }
         .padding(.horizontal, TastoLayout.outerPadding)
         .frame(height: 44)
-        .padding(.top, surface == .window ? 0 : 4)
+        .padding(.top, 4)
     }
 
     private func brandLockup(palette: TastoPalette) -> some View {

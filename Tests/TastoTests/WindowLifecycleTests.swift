@@ -233,6 +233,82 @@ final class WindowLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testTrafficLightsStayInsideFullHeightGlassWhenTheDeckResizes() throws {
+        _ = NSApplication.shared
+        struct Deck: View {
+            let height: CGFloat
+            var body: some View {
+                Color.white.frame(width: TastoLayout.windowWidth, height: height)
+            }
+        }
+        let window = TastoAppWindow(deck: Deck(height: 400))
+        defer { window.close() }
+        let backdrop = try XCTUnwrap(window.contentView as? NSVisualEffectView)
+        let host = try XCTUnwrap(backdrop.subviews.compactMap { $0 as? NSHostingView<Deck> }.first)
+        let frameView = try XCTUnwrap(backdrop.superview)
+        XCTAssertTrue(window.styleMask.contains(.fullSizeContentView))
+        XCTAssertTrue(window.hasShadow)
+        XCTAssertEqual(backdrop.material, .hudWindow)
+        XCTAssertEqual(backdrop.blendingMode, .behindWindow)
+        XCTAssertEqual(backdrop.layer?.cornerCurve, .continuous)
+        XCTAssertEqual(backdrop.layer?.masksToBounds, true)
+
+        for height: CGFloat in [400, 507, 405] {
+            host.rootView = Deck(height: height)
+            window.layoutIfNeeded()
+            frameView.layoutSubtreeIfNeeded()
+            let glass = backdrop.convert(backdrop.bounds, to: nil)
+            XCTAssertFalse(window.isVisible)
+            XCTAssertEqual(glass, NSRect(x: 0, y: 0, width: TastoLayout.windowWidth, height: height))
+            XCTAssertEqual(glass.size, window.frame.size)
+            XCTAssertEqual(host.frame, backdrop.bounds)
+            XCTAssertGreaterThan(glass.maxY, window.contentLayoutRect.maxY)
+
+            for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                let button = try XCTUnwrap(window.standardWindowButton(type))
+                let rect = button.convert(button.bounds, to: nil)
+                XCTAssertFalse(button.isHiddenOrHasHiddenAncestor)
+                XCTAssertFalse(rect.isEmpty)
+                XCTAssertTrue(glass.insetBy(dx: 8, dy: 8).contains(rect))
+                XCTAssertEqual(glass.maxY - rect.midY, 26, accuracy: 2)
+            }
+            let settings = NSPoint(x: glass.maxX - 26, y: glass.maxY - 26)
+            XCTAssertTrue(try XCTUnwrap(frameView.hitTest(settings)).isDescendant(of: host))
+        }
+    }
+
+    @MainActor
+    func testGlassWindowBitmapClipsAllFourCornersWithoutClippingEdges() throws {
+        _ = NSApplication.shared
+        let window = TastoAppWindow(deck: Color.white.frame(width: TastoLayout.windowWidth, height: 400))
+        defer { window.close() }
+        let frame = try XCTUnwrap(window.contentView?.superview)
+        window.layoutIfNeeded()
+        frame.displayIfNeeded()
+        // This window never goes onscreen, so commit the hosting view's pending layer updates here.
+        CATransaction.flush()
+        let width = Int(frame.bounds.width)
+        let height = Int(frame.bounds.height)
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // Render the actual window layer tree, including AppKit's titlebar and the material mask.
+        try XCTUnwrap(frame.layer).render(in: context)
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+        for x in [0, width - 1] {
+            for y in [0, height - 1] {
+                XCTAssertEqual(try XCTUnwrap(bitmap.colorAt(x: x, y: y)).alphaComponent, 0)
+            }
+            XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: x, y: height / 2)).alphaComponent, 0.9)
+        }
+        for y in [0, height - 1] {
+            XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: width / 2, y: y)).alphaComponent, 0.9)
+        }
+        XCTAssertFalse(window.isVisible)
+    }
+
+    @MainActor
     func testColdLaunchAndImmediateRepeatedCloseReopenWithoutMenuBar() throws {
         let suite = "com.tasto.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
