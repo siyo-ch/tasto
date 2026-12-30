@@ -430,7 +430,7 @@ struct SettingsDialogView: View {
         }
         card {
             if license.status.permitsAutomaticUpdates {
-                row(l10n.updatesTitle, updater.versionLabel) {
+                row(l10n.updatesTitle, updater.versionLabel(using: l10n)) {
                     capsule(l10n.updatesCheckAction, enabled: updater.canCheckForUpdates,
                             action: coordinator.manualUpdates.checkForUpdates)
                 }
@@ -444,7 +444,7 @@ struct SettingsDialogView: View {
                 }
             } else if license.status == .openSourceBuild {
                 row(l10n.updatesTitle, l10n.sourceUpdates) {
-                    Text(updater.versionLabel)
+                    Text(updater.versionLabel(using: l10n))
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.textSecondary)
                 }
@@ -618,7 +618,7 @@ struct SettingsDialogView: View {
                             Image(systemName: command.symbolName)
                                 .font(.system(size: 11.5, weight: .semibold))
                         case .virtualKey:
-                            Text(binding.compactLabel)
+                            Text(binding.compactLabel(using: l10n))
                         }
                     } else {
                         Text(l10n.recordShortcut)
@@ -639,7 +639,7 @@ struct SettingsDialogView: View {
             }
             .buttonStyle(.plain)
             .disabled(license.status == .trialExpired)
-            .accessibilityLabel(title + " " + (recording ? l10n.pressKeys : binding?.compactLabel ?? l10n.recordShortcut))
+            .accessibilityLabel(title + " " + (recording ? l10n.pressKeys : binding?.compactLabel(using: l10n) ?? l10n.recordShortcut))
 
             ZStack {
                 if binding != nil {

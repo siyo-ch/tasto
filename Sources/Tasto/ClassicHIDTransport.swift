@@ -354,7 +354,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         hasCheckedBluetooth = true
         guard let hc = IOBluetoothHostController.default() else {
             bluetoothPoweredOn = false
-            hostName = "(No HCI Controller)"
+            hostName = L10n().noHCIController
             hostAddress = "—"
             logger.log(.hid, "IOBluetoothHostController.default() returned nil")
             if checkRecovery {
@@ -362,7 +362,7 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
             }
             return
         }
-        hostName = hc.nameAsString() ?? "Unknown Mac"
+        hostName = hc.nameAsString() ?? L10n().unknownMac
         hostAddress = hc.addressAsString() ?? "—"
         let poweredOn = (hc.powerState == kBluetoothHCIPowerStateON)
         bluetoothPoweredOn = poweredOn

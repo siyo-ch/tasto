@@ -55,7 +55,12 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate, @Main
     @Published private var mode = Mode.automatic
     private let logger: LogStore
     let currentVersion: String
-    let versionLabel: String
+    private let build: String?
+
+    func versionLabel(using l10n: L10n) -> String {
+        "v\(currentVersion)" + (build.map { " (\(l10n.buildLabel) \($0))" } ?? "")
+    }
+
     @Published private var controllerReady = false
     @Published private var automaticPreference = false
     @Published private var pendingUpdate: PendingUpdate?
@@ -117,7 +122,7 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate, @Main
         self.defaults = defaults
         self.dismissedUpdateVersion = defaults.string(forKey: Self.dismissedVersionKey)
         self.currentVersion = currentVersion
-        self.versionLabel = "v\(currentVersion)" + (build.map { " (Build \($0))" } ?? "")
+        self.build = build
         super.init()
         if let controller { attach(controller) }
     }

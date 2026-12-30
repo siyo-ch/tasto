@@ -568,7 +568,7 @@ struct RemoteDeckView: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Close")
+                    .accessibilityLabel(l10n.close)
                 }
             }
 
@@ -741,17 +741,18 @@ struct RemoteDeckView: View {
 
     private func remoteDeckTray(palette: TastoPalette, l10n: L10n) -> some View {
         let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
+        let target = isConnected ? coordinator.activeControlLabel(using: l10n) : l10n.remoteStandby
 
         return VStack(spacing: 8) {
             // Stable target device title (never changes when adjusting volume)
             HStack(spacing: 8) {
-                Text(isConnected ? coordinator.activeControlLabel : l10n.remoteStandby)
+                Text(target)
                     .font(.system(size: isConnected ? 12.5 : 10.5, weight: .semibold))
                     .tracking(isConnected ? -0.1 : 0.7)
                     .foregroundStyle(isConnected ? palette.textPrimary : palette.textTertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .help(isConnected ? coordinator.activeControlLabel : l10n.remoteStandby)
+                    .help(target)
 
                 Spacer(minLength: 8)
 
@@ -858,7 +859,7 @@ struct RemoteDeckView: View {
                         NativePopupMenuButton(
                             entries: {
                                 HotkeyModifier.allCases.map { mod in
-                                    .item(title: mod.rawValue, isChecked: hotkeys.shortcuts.activePreset == mod) {
+                                    .item(title: l10n.modifierName(mod), isChecked: hotkeys.shortcuts.activePreset == mod) {
                                         hotkeys.applyPreset(mod)
                                     }
                                 } + [
@@ -877,12 +878,12 @@ struct RemoteDeckView: View {
                                     }
                                 } else {
                                     ForEach([HotkeyAction.volumeUp, .volumeDown]) { action in
-                                        let binding = hotkeys.shortcuts[action]
-                                        KeycapBadge(binding?.compactLabel ?? "—", isAccent: active && binding != nil, interactive: true)
+                                        let label = hotkeys.shortcuts[action]?.compactLabel(using: l10n)
+                                        KeycapBadge(label ?? "—", isAccent: active && label != nil, interactive: true)
                                             .lineLimit(1)
                                             .minimumScaleFactor(0.65)
                                             .frame(maxWidth: 66)
-                                            .accessibilityLabel(l10n.shortcutTitle(action) + " " + (binding?.compactLabel ?? "—"))
+                                            .accessibilityLabel(l10n.shortcutTitle(action) + " " + (label ?? "—"))
                                     }
                                 }
                             }

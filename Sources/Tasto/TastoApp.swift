@@ -253,8 +253,12 @@ final class TastoCoordinator: ObservableObject {
     }
 
     var activeControlLabel: String {
+        activeControlLabel(using: L10n())
+    }
+
+    func activeControlLabel(using l10n: L10n) -> String {
         if isBroadcastActive {
-            return L10n().allConnectedTargetLabel(count: hid.connectedCount)
+            return l10n.allConnectedTargetLabel(count: hid.connectedCount)
         }
         if let addr = effectiveTargetAddresses.first,
            let dev = hid.connectedDevices.first(where: { $0.id == addr }) {
@@ -419,7 +423,7 @@ final class TastoCoordinator: ObservableObject {
         } else {
             broadcastToAllConnected = true
         }
-        logger.log(.hotkey, "Target switched to \(activeControlLabel)")
+        logger.log(.hotkey, "Target switched to \(activeControlLabel(using: L10n(language: .english)))")
         if showHUD { hud.showTarget(deviceName: activeControlLabel) }
     }
 

@@ -154,7 +154,10 @@ final class UpdateCheckerTests: XCTestCase {
         let checker = UpdateChecker(
             logger: LogStore(), controller: controller, currentVersion: "1.2.3", build: "42"
         )
-        XCTAssertEqual(checker.versionLabel, "v1.2.3 (Build 42)")
+        for language in [AppLanguage.english, .chinese] {
+            XCTAssertEqual(checker.versionLabel(using: L10n(language: language)), "v1.2.3 (Build 42)")
+        }
+        XCTAssertEqual(checker.versionLabel(using: L10n(language: .korean)), "v1.2.3 (빌드 42)")
         XCTAssertTrue(checker.isAvailable)
         XCTAssertFalse(checker.canCheckForUpdates)
         checker.checkForUpdates()
