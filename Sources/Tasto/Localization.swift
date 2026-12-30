@@ -57,6 +57,7 @@ struct L10n: Sendable {
     // MARK: - Header & Toolbar
 
     var close: String { t("Close", "Close", "닫기") }
+    var openMainWindow: String { t("打开 Tasto 主窗口", "Open Tasto Window", "Tasto 창 열기") }
     var showInspectorHelp: String { t("打开设置", "Open Settings", "설정 열기") }
     var addDeviceHelp: String { t("管理设备与蓝牙设置", "Manage Devices & Bluetooth", "기기 및 Bluetooth 설정 관리") }
 

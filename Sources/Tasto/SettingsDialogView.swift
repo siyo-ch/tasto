@@ -8,7 +8,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private weak var hostingView: NSHostingView<SettingsDialogView>?
 
     func show(for coordinator: TastoCoordinator, on screen: NSScreen?) {
-        let window = self.window ?? makeWindow(on: screen)
+        let window = self.window ?? makeWindow()
         self.window = window
         if hostingView == nil, let container = window.contentView {
             let rootView = SettingsDialogView(
@@ -29,26 +29,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             container.addSubview(host)
             self.hostingView = host
         }
-        coordinator.windows.showSettings(window)
-        window.orderFrontRegardless()
+        coordinator.windows.showSettings(window, on: screen)
     }
 
-    private func makeWindow(on screen: NSScreen?) -> NSWindow {
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: Self.size),
-            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
+    private func makeWindow() -> NSWindow {
+        let window = TastoAppWindow(title: L10n().settingsWindowTitle, size: Self.size)
         window.delegate = self
-        window.title = L10n().settingsWindowTitle
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.titlebarSeparatorStyle = .none
-        window.isMovableByWindowBackground = true
-        window.isReleasedWhenClosed = false
-        window.isRestorable = false
-        window.standardWindowButton(.zoomButton)?.isEnabled = false
 
         let backdrop = NSVisualEffectView(frame: NSRect(origin: .zero, size: Self.size))
         backdrop.material = .hudWindow
@@ -58,15 +44,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.contentView = backdrop
         window.setContentSize(Self.size)
 
-        if let visible = screen?.visibleFrame {
-            let origin = NSPoint(
-                x: (visible.midX - window.frame.width / 2).rounded(),
-                y: (visible.midY - window.frame.height / 2).rounded()
-            )
-            window.setFrameOrigin(origin)
-        } else {
-            window.center()
-        }
         return window
     }
 

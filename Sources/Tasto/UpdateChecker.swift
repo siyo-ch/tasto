@@ -192,14 +192,14 @@ final class UpdateChecker: NSObject, ObservableObject, SPUUpdaterDelegate, @Main
 
     var supportsGentleScheduledUpdateReminders: Bool { true }
 
-    func shouldShowScheduledUpdate(immediateFocus: Bool, policy: NSApplication.ActivationPolicy) -> Bool {
-        !(loginReminder == .silent && policy == .accessory && immediateFocus)
+    func shouldShowScheduledUpdate(immediateFocus: Bool) -> Bool {
+        !(loginReminder == .silent && immediateFocus)
     }
 
     func standardUserDriverShouldHandleShowingScheduledUpdate(
         _ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool
     ) -> Bool {
-        shouldShowScheduledUpdate(immediateFocus: immediateFocus, policy: NSApp.activationPolicy())
+        shouldShowScheduledUpdate(immediateFocus: immediateFocus)
     }
 
     func standardUserDriverWillHandleShowingUpdate(

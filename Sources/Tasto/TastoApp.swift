@@ -53,7 +53,15 @@ final class MenuBarVisibility: ObservableObject {
 
 @MainActor
 final class TastoCoordinator: ObservableObject {
-    let windows = WindowLifecycle(application: NSApplication.shared)
+    lazy var windows = WindowLifecycle(application: NSApplication.shared) { [unowned self] in
+        TastoAppWindow(deck: remoteDeck(.window))
+    }
+
+    func remoteDeck(_ surface: RemoteSurface) -> RemoteDeckView {
+        RemoteDeckView(surface: surface, coordinator: self, license: license, hid: hid,
+                       hotkeys: hotkeys, launchAtLogin: launchAtLogin)
+    }
+
     let logger: LogStore
     let hid: ClassicHIDTransport
     let hud = FloatingHUDController()
@@ -92,14 +100,23 @@ final class TastoCoordinator: ObservableObject {
     }
 
     func reopenWindow() {
+        afterDismissingMenu { $0.windows.reopen() }
+    }
+
+    func openMainWindow() {
+        let screen = menuBarAnchor?.window?.screen
+        afterDismissingMenu { $0.windows.showMain(on: screen) }
+    }
+
+    private func afterDismissingMenu(_ action: @escaping (TastoCoordinator) -> Void) {
         guard !hasShutDown else { return }
         if dismissMenu() {
             DispatchQueue.main.async { [weak self] in
                 guard let self, !self.hasShutDown else { return }
-                self.windows.reopen()
+                action(self)
             }
         } else {
-            windows.reopen()
+            action(self)
         }
     }
 
@@ -550,7 +567,7 @@ final class TastoCoordinator: ObservableObject {
 
 @MainActor
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
-    // Neither scene needs to appear for a login item to start or shut down.
+    // Login items run even when the menu bar icon is disabled.
     lazy var coordinator = TastoCoordinator()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -598,62 +615,25 @@ struct TastoApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
 
     var body: some Scene {
-        TastoScenes(coordinator: appDelegate.coordinator, windows: appDelegate.coordinator.windows,
-                    menuBar: appDelegate.coordinator.menuBar)
+        TastoScenes(coordinator: appDelegate.coordinator, menuBar: appDelegate.coordinator.menuBar)
     }
 }
 
 private struct TastoScenes: Scene {
     @ObservedObject var coordinator: TastoCoordinator
-    @ObservedObject var windows: WindowLifecycle
     @ObservedObject var menuBar: MenuBarVisibility
-    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
-        WindowGroup("Tasto", id: "main") {
-            RemoteDeckView(
-                surface: .window,
-                coordinator: coordinator,
-                license: coordinator.license,
-                hid: coordinator.hid,
-                hotkeys: coordinator.hotkeys,
-                launchAtLogin: coordinator.launchAtLogin
-            )
-        }
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
-        .onChange(of: windows.mainWindowRequest, initial: true) {
-            windows.openMainIfNeeded { openWindow(id: "main") }
-        }
-        .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
-        .commands { SettingsCommands(coordinator: coordinator) }
+        // A MenuBarExtra-only app can terminate when its last status item is removed.
+        // Keep a non-launching scene while AppKit owns both real windows.
+        Settings { EmptyView() }
+            .commandsRemoved()
 
         MenuBarExtra(isInserted: $menuBar.isInserted) {
-            RemoteDeckView(
-                surface: .popover,
-                coordinator: coordinator,
-                license: coordinator.license,
-                hid: coordinator.hid,
-                hotkeys: coordinator.hotkeys,
-                launchAtLogin: coordinator.launchAtLogin
-            )
+            coordinator.remoteDeck(.popover)
         } label: {
             MenuBarStatusIcon(hid: coordinator.hid)
         }
         .menuBarExtraStyle(.window)
-    }
-}
-
-private struct SettingsCommands: Commands {
-    @ObservedObject var coordinator: TastoCoordinator
-
-    var body: some Commands {
-        CommandGroup(replacing: .appSettings) {
-            Button(L10n().tabSettings + "…") {
-                coordinator.openSettingsWindow()
-            }
-            .keyboardShortcut(",", modifiers: .command)
-        }
     }
 }

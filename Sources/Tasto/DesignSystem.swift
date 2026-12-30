@@ -269,47 +269,6 @@ struct VisualEffectBackdrop: NSViewRepresentable {
     }
 }
 
-private final class NonHitTestingView: NSView {
-    weak var windows: WindowLifecycle?
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let window { windows?.registerMain(window) }
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-struct MainWindowConfigurator: NSViewRepresentable {
-    let windows: WindowLifecycle
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NonHitTestingView()
-        view.windows = windows
-        DispatchQueue.main.async {
-            configure(window: view.window)
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            configure(window: nsView.window)
-        }
-    }
-
-    private func configure(window: NSWindow?) {
-        guard let window else { return }
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.styleMask.insert(.fullSizeContentView)
-        window.isMovableByWindowBackground = true
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.standardWindowButton(.zoomButton)?.isEnabled = false
-    }
-}
-
 /// Keeps SwiftUI `MenuBarExtra(.window)` strictly matched to the dynamic SwiftUI content height
 /// while keeping the top edge anchored beneath the macOS menu bar.
 /// Works around the macOS SwiftUI bug where `MenuBarExtraWindow` expands when content grows

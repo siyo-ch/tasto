@@ -283,18 +283,15 @@ final class UpdateCheckerTests: XCTestCase {
             XCTAssertTrue(checker.responds(to: NSSelectorFromString(selector)))
         }
         for immediate in [true, false] {
-            XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: immediate, policy: .regular))
-            XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: immediate, policy: .accessory))
+            XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: immediate))
         }
         let app = TestUpdateApplication()
         checker.beginSilentLogin { app.active }
-        XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: true, policy: .regular))
-        XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: false, policy: .regular))
-        XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: false, policy: .accessory))
-        XCTAssertFalse(checker.shouldShowScheduledUpdate(immediateFocus: true, policy: .accessory))
+        XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: false))
+        XCTAssertFalse(checker.shouldShowScheduledUpdate(immediateFocus: true))
         app.becomeActive()
         checker.resumeLoginReminderIfActive()
-        XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: true, policy: .accessory))
+        XCTAssertTrue(checker.shouldShowScheduledUpdate(immediateFocus: true))
         XCTAssertEqual(controller.focuses, 0)
     }
 

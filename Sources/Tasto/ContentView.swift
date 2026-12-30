@@ -134,7 +134,6 @@ struct RemoteDeckView: View {
             .padding(.bottom, TastoLayout.outerPadding)
         }
         .frame(width: TastoLayout.windowWidth, alignment: .top)
-        .padding(.top, surface == .window ? -26 : 0)
         .fixedSize(horizontal: false, vertical: true)
         .background {
             if surface == .popover {
@@ -143,9 +142,6 @@ struct RemoteDeckView: View {
                         .background(MenuBarWindowAnchor(coordinator: coordinator))
                 }
                 .allowsHitTesting(false)
-            } else {
-                MainWindowConfigurator(windows: coordinator.windows)
-                    .allowsHitTesting(false)
             }
         }
         .background {
@@ -215,8 +211,19 @@ struct RemoteDeckView: View {
             if surface == .window {
                 Spacer(minLength: 58).frame(maxWidth: windowControlsWidth)
             }
-            brandLockup(palette: palette)
-                .frame(maxWidth: .infinity, alignment: surface == .window ? .center : .leading)
+            Group {
+                if surface == .popover {
+                    Button(action: coordinator.openMainWindow) {
+                        brandLockup(palette: palette).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.openMainWindow)
+                    .accessibilityLabel(l10n.openMainWindow)
+                } else {
+                    brandLockup(palette: palette)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: surface == .window ? .center : .leading)
 
             TastoGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {

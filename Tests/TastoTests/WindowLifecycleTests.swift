@@ -18,20 +18,35 @@ private final class TestWindow: NSObject, TastoWindow {
     var isVisible = false
     var isKeyWindow = false
     var isMiniaturized = false
-    var presentations = 0
+    var isOnActiveSpace = true
+    var frame = NSRect(x: 0, y: 0, width: 344, height: 400)
+    var events: [String] = []
 
-    func deminiaturize(_ sender: Any?) { isMiniaturized = false }
+    func setFrameOrigin(_ point: NSPoint) {
+        events.append("center")
+        frame.origin = point
+    }
+
+    func deminiaturize(_ sender: Any?) {
+        events.append("restore")
+        isMiniaturized = false
+    }
 
     func makeKeyAndOrderFront(_ sender: Any?) {
-        presentations += 1
+        events.append("key")
         isVisible = true
         isKeyWindow = true
+        isOnActiveSpace = true
+    }
+
+    func orderFrontRegardless() {
+        events.append("front")
     }
 }
 
 @MainActor
 private final class TestApplication: TastoApplication {
-    var policies: [NSApplication.ActivationPolicy] = []
+    var activeScreenFrame: NSRect? = NSRect(x: 100, y: 40, width: 1000, height: 800)
     var activations = 0
     var isHidden = false
     var unhides = 0
@@ -41,21 +56,26 @@ private final class TestApplication: TastoApplication {
         unhides += 1
     }
 
-    func activationPolicy() -> NSApplication.ActivationPolicy { policies.last ?? .accessory }
-    func setActivationPolicy(_ policy: NSApplication.ActivationPolicy) -> Bool {
-        policies.append(policy)
-        return true
+    func activate(ignoringOtherApps flag: Bool) {
+        XCTAssertTrue(flag)
+        activations += 1
     }
-    func activate(ignoringOtherApps flag: Bool) { activations += 1 }
 }
 
 @MainActor
 private final class WindowFixture {
     let notifications = NotificationCenter()
     let application = TestApplication()
-    lazy var windows = WindowLifecycle(application: application, notifications: notifications)
-    var policies: [NSApplication.ActivationPolicy] { application.policies }
-    var activations: Int { application.activations }
+    var created: [TestWindow] = []
+    lazy var windows = WindowLifecycle(application: application, notifications: notifications) { [unowned self] in
+        let window = TestWindow()
+        created.append(window)
+        return window
+    }
+
+    func close(_ window: TestWindow) {
+        notifications.post(name: NSWindow.willCloseNotification, object: window)
+    }
 
     func settle() async {
         await withCheckedContinuation { continuation in
@@ -177,372 +197,203 @@ final class WindowLifecycleTests: XCTestCase {
     }
 
     @MainActor
-    func testFinderColdLaunchThenSystemReopenAfterLastWindowCloses() async {
-        let app = WindowFixture()
-        let windows = app.windows
-        windows.didFinishLaunching(with: launchEvent(nil)) { XCTFail("Finder launches are interactive") }
-        for request in 1...2 {
-            let main = TestWindow()
-            XCTAssertEqual(windows.mainWindowRequest, request)
-            windows.openMainIfNeeded {
-                windows.registerMain(main)
-                main.isVisible = true
-            }
-            await app.settle()
-            XCTAssertTrue(windows.hasKeyWindow)
-            XCTAssertEqual(app.policies.last, .regular)
-            windows.reopen()
-            XCTAssertEqual(windows.mainWindowRequest, request)
-            app.notifications.post(name: NSWindow.willCloseNotification, object: main)
-            await app.settle()
-            XCTAssertEqual(app.policies.last, .accessory)
-            if request == 1 { windows.reopen() }
+    func testStandaloneWindowsHaveFixedChromeAndFollowActiveSpaceWithoutShowingUI() {
+        let application = NSApplication.shared
+        let policy = application.activationPolicy()
+        let deck = Color.clear.frame(width: TastoLayout.windowWidth, height: 400)
+        let main = TastoAppWindow(deck: deck)
+        let settings = TastoAppWindow(title: "Settings", size: SettingsWindowController.size)
+        XCTAssertEqual(main.contentView?.frame.size, NSSize(width: TastoLayout.windowWidth, height: 400))
+        XCTAssertFalse(main.isOpaque)
+        XCTAssertEqual(settings.contentView?.frame.size, SettingsWindowController.size)
+        for window in [main, settings] {
+            XCTAssertFalse(window.isVisible)
+            XCTAssertTrue(window.collectionBehavior.contains(.moveToActiveSpace))
+            XCTAssertFalse(window.collectionBehavior.contains(.canJoinAllSpaces))
+            XCTAssertTrue(window.styleMask.contains([.titled, .closable, .miniaturizable, .fullSizeContentView]))
+            XCTAssertFalse(window.styleMask.contains(.resizable))
+            XCTAssertEqual(window.titleVisibility, .hidden)
+            XCTAssertTrue(window.titlebarAppearsTransparent)
+            XCTAssertTrue(window.isMovableByWindowBackground)
+            XCTAssertFalse(window.isRestorable)
+            XCTAssertFalse(window.isReleasedWhenClosed)
+            window.close()
         }
+        XCTAssertFalse(AppLifecycleDelegate().applicationShouldTerminateAfterLastWindowClosed(application))
+        XCTAssertEqual(application.activationPolicy(), policy)
     }
 
     @MainActor
-    func testLoginLaunchWaitsForSystemReopenBeforeOpeningMain() {
-        let windows = WindowFixture().windows
-        var logins = 0
-        windows.didFinishLaunching(with: launchEvent(keyAELaunchedAsLogInItem)) { logins += 1 }
-        XCTAssertEqual(logins, 1)
-        windows.openMainIfNeeded { XCTFail("Login must be silent") }
-        windows.reopen()
-        XCTAssertEqual(windows.mainWindowRequest, 1)
-    }
-
-    @MainActor
-    func testUnregisteredWindowsNeverPromoteOrBlockReopen() async {
+    func testColdLaunchAndImmediateRepeatedCloseReopenWithoutMenuBar() throws {
+        let suite = "com.tasto.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let menuBar = MenuBarVisibility(defaults: defaults)
+        menuBar.showInMenuBar = false
         let app = WindowFixture()
-        let windows = app.windows
+        app.windows.didFinishLaunching(with: launchEvent(nil)) { XCTFail("Finder launches are interactive") }
+        for iteration in 1...10 {
+            XCTAssertEqual(app.created.count, iteration)
+            let main = try XCTUnwrap(app.created.last)
+            XCTAssertEqual(main.events, ["center", "key", "front"])
+            XCTAssertEqual(main.frame.origin, NSPoint(x: 428, y: 240))
+            XCTAssertTrue(app.windows.hasKeyWindow)
+            app.close(main)
+            // willClose arrives while AppKit may still report this window as key.
+            XCTAssertTrue(main.isVisible)
+            XCTAssertFalse(app.windows.hasKeyWindow)
+            app.windows.reopen()
+            XCTAssertFalse(app.created.last === main)
+            XCTAssertFalse(menuBar.isInserted)
+        }
+        XCTAssertEqual(app.application.activations, 11)
+    }
+
+    @MainActor
+    func testLoginIsSilentUntilExplicitReopen() {
+        let app = WindowFixture()
+        var logins = 0
+        app.windows.didFinishLaunching(with: launchEvent(keyAELaunchedAsLogInItem)) { logins += 1 }
+        XCTAssertEqual(logins, 1)
+        XCTAssertTrue(app.created.isEmpty)
+        XCTAssertEqual(app.application.activations, 0)
+        XCTAssertFalse(app.windows.hasKeyWindow)
+        app.windows.reopen()
+        XCTAssertEqual(app.created.count, 1)
+        XCTAssertTrue(app.windows.hasKeyWindow)
+    }
+
+    @MainActor
+    func testUnrelatedWindowsCannotSatisfyReopenOrResumeLoginAlerts() {
+        let app = WindowFixture()
         let auxiliary = TestWindow()
         auxiliary.isVisible = true
         auxiliary.isKeyWindow = true
-        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification,
-                     NSApplication.didBecomeActiveNotification] {
-            app.notifications.post(name: name, object: auxiliary)
-        }
-        await app.settle()
-        XCTAssertTrue(app.policies.isEmpty)
-        XCTAssertEqual(windows.mainWindowRequest, 0)
-        XCTAssertFalse(windows.hasKeyWindow)
-        windows.reopen()
-        windows.reopen()
-        XCTAssertEqual(windows.mainWindowRequest, 1)
-        XCTAssertEqual(auxiliary.presentations, 0)
-        XCTAssertEqual(app.activations, 0)
-
-        var opens = 0
-        windows.openMainIfNeeded { opens += 1 }
-        windows.openMainIfNeeded { opens += 1 }
-        XCTAssertEqual(opens, 1)
-        let main = TestWindow()
-        windows.registerMain(main)
-        await app.settle()
-        XCTAssertTrue(app.policies.isEmpty)
-        main.isVisible = true
-        app.notifications.post(name: NSWindow.didBecomeKeyNotification, object: main)
-        await app.settle()
-        XCTAssertEqual(windows.mainWindowRequest, 1)
-        XCTAssertTrue(windows.hasKeyWindow)
-        XCTAssertEqual(app.policies, [.regular])
-        XCTAssertEqual(app.activations, 1)
-        app.notifications.post(name: NSWindow.willCloseNotification, object: main)
-        app.notifications.post(name: NSWindow.didBecomeKeyNotification, object: main)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular, .accessory])
-        windows.reopen()
-        XCTAssertEqual(windows.mainWindowRequest, 2)
-    }
-
-    @MainActor
-    func testCloseBeforeFirstVisibilityDoesNotBlockNextReopen() async {
-        let app = WindowFixture()
-        let main = TestWindow()
-        app.windows.reopen()
-        app.windows.openMainIfNeeded { app.windows.registerMain(main) }
-        app.notifications.post(name: NSWindow.willCloseNotification, object: main)
-        await app.settle()
-        XCTAssertTrue(app.policies.isEmpty)
-        app.windows.reopen()
-        XCTAssertEqual(app.windows.mainWindowRequest, 2)
-        let settings = TestWindow()
-        app.windows.showSettings(settings)
-        app.windows.openMainIfNeeded { XCTFail("Settings already handled the reopen") }
-        app.windows.openMainIfNeeded { XCTFail("Request should be consumed only once") }
-        XCTAssertEqual(settings.presentations, 1)
-    }
-
-    @MainActor
-    func testClosingEitherWindowFirstKeepsDockUntilLastClose() async {
-        for closeMainFirst in [false, true] {
-            let app = WindowFixture()
-            let main = TestWindow()
-            let settings = TestWindow()
-            main.isVisible = true
-            app.windows.registerMain(main)
-            await app.settle()
-            app.windows.showSettings(settings)
-            await app.settle()
-            let first = closeMainFirst ? main : settings
-            let last = closeMainFirst ? settings : main
-            // willClose can precede orderOut, even across another key change.
-            app.notifications.post(name: NSWindow.willCloseNotification, object: first)
-            app.notifications.post(name: NSWindow.didBecomeKeyNotification, object: last)
-            await app.settle()
-            XCTAssertEqual(app.policies, [.regular])
-            let previous = last.presentations
-            app.windows.reopen()
-            XCTAssertEqual(last.presentations, previous + 1)
-            XCTAssertEqual(app.windows.mainWindowRequest, 0)
-            app.notifications.post(name: NSWindow.willCloseNotification, object: last)
-            await app.settle()
-            XCTAssertEqual(app.policies, [.regular, .accessory])
-        }
-    }
-
-    @MainActor
-    func testImmediateSettingsReuseSupersedesDeferredClose() async {
-        let app = WindowFixture()
-        let settings = TestWindow()
-        app.windows.showSettings(settings)
-        app.notifications.post(name: NSWindow.willCloseNotification, object: settings)
-        app.windows.showSettings(settings)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular])
-        app.notifications.post(name: NSWindow.willCloseNotification, object: settings)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular, .accessory])
-    }
-
-    @MainActor
-    func testReopenRestoresMinimizedWindowWithoutCreatingAnother() async {
-        let app = WindowFixture()
-        let settings = TestWindow()
-        app.windows.showSettings(settings)
-        settings.isVisible = false
-        settings.isMiniaturized = true
-        app.notifications.post(name: NSWindow.didMiniaturizeNotification, object: settings)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular])
-        XCTAssertEqual(app.activations, 1)
+        app.notifications.post(name: NSWindow.didBecomeKeyNotification, object: auxiliary)
         XCTAssertFalse(app.windows.hasKeyWindow)
+        app.windows.reopen()
+        app.close(auxiliary)
+        app.windows.reopen()
+        XCTAssertEqual(app.created.count, 1)
+        XCTAssertTrue(auxiliary.events.isEmpty)
+        XCTAssertTrue(app.windows.hasKeyWindow)
+    }
+
+    @MainActor
+    func testReopenPreservesPositionOnSameScreenAndCentersAcrossDisplaysAndSpaces() throws {
+        let app = WindowFixture()
+        app.windows.reopen()
+        let main = try XCTUnwrap(app.created.first)
+        main.frame.origin = NSPoint(x: 150, y: 150)
+        main.events = []
+        app.windows.reopen()
+        XCTAssertEqual(main.frame.origin, NSPoint(x: 150, y: 150))
+        XCTAssertEqual(main.events, ["key", "front"])
+
+        main.isOnActiveSpace = false
+        main.events = []
+        app.windows.reopen()
+        XCTAssertEqual(main.frame.origin, NSPoint(x: 428, y: 240))
+        XCTAssertEqual(main.events, ["center", "key", "front"])
+
+        app.application.activeScreenFrame = NSRect(x: -1200, y: 0, width: 1200, height: 900)
+        app.windows.reopen()
+        XCTAssertEqual(main.frame.origin, NSPoint(x: -772, y: 250))
+        XCTAssertEqual(app.application.activations, 4)
+        XCTAssertEqual(app.created.count, 1)
+    }
+
+    @MainActor
+    func testFinderPrefersKeyWindowWhileMenuBarCanExplicitlyOpenMain() throws {
+        let app = WindowFixture()
+        let settings = TestWindow()
+        app.windows.showSettings(settings)
+        app.windows.reopen()
+        XCTAssertTrue(app.created.isEmpty)
+        XCTAssertEqual(settings.events, ["center", "key", "front", "key", "front"])
+
+        settings.isKeyWindow = false
+        app.windows.showMain()
+        let main = try XCTUnwrap(app.created.first)
+        app.windows.reopen()
+        XCTAssertEqual(main.events, ["center", "key", "front", "key", "front"])
+        app.close(main)
+        app.windows.reopen()
+        XCTAssertTrue(settings.isKeyWindow)
+        XCTAssertEqual(app.created.count, 1)
+        app.close(settings)
+        app.windows.reopen()
+        XCTAssertEqual(app.created.count, 2)
+    }
+
+    @MainActor
+    func testReusedSettingsWindowRegistersAgainAfterClose() {
+        let app = WindowFixture()
+        let settings = TestWindow()
+        for _ in 0..<2 {
+            app.windows.showSettings(settings)
+            XCTAssertTrue(app.windows.hasKeyWindow)
+            app.close(settings)
+            XCTAssertFalse(app.windows.hasKeyWindow)
+            settings.isVisible = false
+        }
+        XCTAssertTrue(app.created.isEmpty)
+        XCTAssertEqual(app.application.activations, 2)
+    }
+
+    @MainActor
+    func testReopenPrefersVisibleWindowToMinimizedWindow() throws {
+        let app = WindowFixture()
+        app.windows.reopen()
+        let main = try XCTUnwrap(app.created.first)
+        let settings = TestWindow()
+        app.windows.showSettings(settings)
+        settings.isMiniaturized = true
+        main.isKeyWindow = false
+        app.windows.reopen()
+        XCTAssertTrue(settings.isMiniaturized)
+        XCTAssertTrue(main.isKeyWindow)
+        app.close(main)
         app.windows.reopen()
         XCTAssertFalse(settings.isMiniaturized)
-        XCTAssertEqual(app.policies, [.regular])
-        XCTAssertEqual(settings.presentations, 2)
-        XCTAssertEqual(app.windows.mainWindowRequest, 0)
-        app.notifications.post(name: NSWindow.willCloseNotification, object: settings)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular, .accessory])
+        XCTAssertEqual(settings.events.suffix(3), ["restore", "key", "front"])
+        XCTAssertEqual(app.created.count, 1)
     }
 
     @MainActor
-    func testHidingKeepsDockWithoutReactivatingUntilExplicitReopen() async {
+    func testHiddenMinimizedMainRestoresOnlyOnExplicitReopen() throws {
         let app = WindowFixture()
-        let main = TestWindow()
-        main.isVisible = true
-        app.windows.registerMain(main)
-        await app.settle()
-        app.application.isHidden = true
-        main.isVisible = false
-        app.notifications.post(name: NSWindow.didChangeOcclusionStateNotification, object: main)
-        app.windows.registerMain(main)
-        await app.settle()
-        XCTAssertFalse(app.windows.hasKeyWindow)
-        XCTAssertEqual(app.policies, [.regular])
-        XCTAssertEqual(app.activations, 1)
-        XCTAssertEqual(app.application.unhides, 0)
         app.windows.reopen()
-        XCTAssertFalse(app.application.isHidden)
-        XCTAssertEqual(app.application.unhides, 1)
-        XCTAssertEqual(main.presentations, 2)
-        XCTAssertTrue(app.windows.hasKeyWindow)
-        XCTAssertEqual(app.windows.mainWindowRequest, 0)
-    }
-
-    @MainActor
-    func testClosingLastWindowWhileHiddenDropsDockEvenWithUnshownMainView() async {
-        let app = WindowFixture()
-        let main = TestWindow()
-        let settings = TestWindow()
-        let neverShown = TestWindow()
-        main.isVisible = true
-        app.windows.registerMain(main)
-        app.windows.showSettings(settings)
-        app.windows.registerMain(neverShown)
+        let main = try XCTUnwrap(app.created.first)
         app.application.isHidden = true
-        main.isVisible = false
-        settings.isVisible = false
-        app.notifications.post(name: NSWindow.willCloseNotification, object: settings)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular])
-        app.notifications.post(name: NSWindow.willCloseNotification, object: main)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular, .accessory])
-        XCTAssertEqual(app.application.unhides, 0)
-        app.windows.reopen()
-        var opened = false
-        app.windows.openMainIfNeeded { opened = true }
-        XCTAssertTrue(opened)
-        XCTAssertEqual(neverShown.presentations, 0)
-        XCTAssertEqual(app.application.unhides, 1)
-    }
-
-    @MainActor
-    func testHiddenAndMinimizedWindowSurvivesOtherWindowClosing() async {
-        let app = WindowFixture()
-        let main = TestWindow()
-        let settings = TestWindow()
-        main.isVisible = true
-        app.windows.registerMain(main)
-        app.windows.showSettings(settings)
         main.isMiniaturized = true
         main.isVisible = false
-        app.application.isHidden = true
-        app.notifications.post(name: NSWindow.willCloseNotification, object: settings)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular])
-        XCTAssertEqual(main.presentations, 0)
+        main.events = []
+        app.notifications.post(name: NSWindow.didChangeOcclusionStateNotification, object: main)
+        XCTAssertFalse(app.windows.hasKeyWindow)
+        XCTAssertEqual(app.application.unhides, 0)
+        XCTAssertEqual(app.application.activations, 1)
         app.windows.reopen()
-        XCTAssertFalse(app.application.isHidden)
-        XCTAssertFalse(main.isMiniaturized)
-        XCTAssertEqual(main.presentations, 1)
-        XCTAssertEqual(app.windows.mainWindowRequest, 0)
-    }
-
-    @MainActor
-    func testLaunchAndReopenCoalesceUntilWindowAppearsAndImmediateReopenHasNewID() async {
-        let app = WindowFixture()
-        let main = TestWindow()
-        var opens = 0
-        app.windows.openMainIfNeeded { XCTFail("A silent launch must not open a window") }
-        app.windows.reopen()
-        app.windows.openMainIfNeeded { opens += 1 }
-        app.windows.reopen()
-        await app.settle()
-        app.windows.openMainIfNeeded { opens += 1 }
-        app.windows.registerMain(main)
-        app.windows.reopen()
-        app.windows.openMainIfNeeded { opens += 1 }
-        XCTAssertEqual(app.windows.mainWindowRequest, 1)
-        XCTAssertEqual(opens, 1)
-        XCTAssertEqual(main.presentations, 0)
-        main.isVisible = true
-        app.notifications.post(name: NSWindow.didBecomeKeyNotification, object: main)
-        app.notifications.post(name: NSWindow.willCloseNotification, object: main)
-        app.windows.reopen()
-        XCTAssertEqual(app.windows.mainWindowRequest, 2)
-        app.windows.openMainIfNeeded { opens += 1 }
-        XCTAssertEqual(opens, 2)
-        await app.settle()
-        XCTAssertTrue(app.policies.isEmpty)
-    }
-
-    @MainActor
-    func testExplicitReopenRetriesLostOpenOnceAndReusesAttachedWindow() async {
-        let app = WindowFixture()
-        let main = TestWindow()
-        var opens = 0
-        app.windows.reopen()
-        app.windows.openMainIfNeeded { opens += 1 } // SwiftUI never attaches a window.
-        app.windows.reopen(at: .now + .milliseconds(100))
-        await app.settle()
-        app.windows.openMainIfNeeded { XCTFail("A burst must not launch another scene") }
-        XCTAssertEqual(app.windows.mainWindowRequest, 1)
-        XCTAssertTrue(app.policies.isEmpty)
-
-        let later = ContinuousClock.now + .seconds(2)
-        app.windows.reopen(at: later)
-        app.windows.reopen(at: later)
-        XCTAssertEqual(app.windows.mainWindowRequest, 2)
-        app.windows.openMainIfNeeded {
-            opens += 1
-            app.windows.registerMain(main)
-        }
-        app.windows.reopen(at: later + .seconds(2))
-        app.windows.openMainIfNeeded { XCTFail("The scene is attached but not visible yet") }
-        main.isVisible = true
-        app.notifications.post(name: NSWindow.didBecomeKeyNotification, object: main)
-        await app.settle()
-        XCTAssertEqual(opens, 2)
-        XCTAssertEqual(app.policies, [.regular])
+        XCTAssertEqual(app.application.unhides, 1)
+        XCTAssertEqual(app.application.activations, 2)
+        XCTAssertEqual(main.events, ["restore", "center", "key", "front"])
         XCTAssertTrue(app.windows.hasKeyWindow)
-        app.windows.reopen(at: later + .seconds(4))
-        XCTAssertEqual(app.windows.mainWindowRequest, 2)
-        XCTAssertEqual(main.presentations, 2)
+        XCTAssertEqual(app.created.count, 1)
     }
 
     @MainActor
-    func testLateAttachmentCancelsQueuedRetryBeforeSwiftUIOpensAnotherWindow() async {
-        let app = WindowFixture()
-        let main = TestWindow()
-        app.windows.reopen()
-        app.windows.openMainIfNeeded {}
-        app.windows.reopen(at: .now + .seconds(2))
-        XCTAssertEqual(app.windows.mainWindowRequest, 2)
-        app.windows.registerMain(main)
-        app.windows.openMainIfNeeded { XCTFail("The first request was only delayed") }
-        main.isVisible = true
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular])
-        XCTAssertEqual(main.presentations, 1)
-    }
-
-    @MainActor
-    func testMainViewAttachedBeforeLaunchCanServeTheRequestAndReopenAfterClose() async {
-        let app = WindowFixture()
-        let main = TestWindow()
-        app.windows.registerMain(main)
-        await app.settle()
-        XCTAssertTrue(app.policies.isEmpty)
-        app.windows.reopen()
-        app.windows.openMainIfNeeded { main.isVisible = true }
-        app.notifications.post(name: NSWindow.didBecomeKeyNotification, object: main)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular])
-        app.notifications.post(name: NSWindow.willCloseNotification, object: main)
-        app.windows.reopen()
-        XCTAssertEqual(app.windows.mainWindowRequest, 2)
-    }
-
-    @MainActor
-    func testUnrelatedCloseCannotCancelAnOutstandingMainRequest() async {
-        let app = WindowFixture()
-        let neverShown = TestWindow()
-        let main = TestWindow()
-        app.windows.registerMain(neverShown)
-        var opens = 0
-        app.windows.reopen()
-        app.windows.openMainIfNeeded { opens += 1 }
-        let sameBurst = ContinuousClock.now + .milliseconds(100)
-        app.notifications.post(name: NSWindow.willCloseNotification, object: neverShown)
-        await app.settle()
-        app.windows.reopen(at: sameBurst)
-        app.windows.openMainIfNeeded { opens += 1 }
-        XCTAssertEqual(opens, 1)
-        main.isVisible = true
-        app.windows.registerMain(main)
-        await app.settle()
-        XCTAssertEqual(app.policies, [.regular])
-        XCTAssertEqual(main.presentations, 1)
-    }
-
-    @MainActor
-    func testQuitCancelsPendingPresentationAndIgnoresLateEvents() async {
+    func testQuitRejectsLatePresentations() {
         let app = WindowFixture()
         app.windows.reopen()
-        let main = TestWindow()
-        main.isVisible = true
-        app.windows.registerMain(main)
         app.windows.terminate()
         app.windows.reopen()
-        app.windows.showSettings(TestWindow())
-        app.windows.openMainIfNeeded { XCTFail("Quit must discard a queued reopen") }
-        await app.settle()
-        XCTAssertEqual(app.windows.mainWindowRequest, 1)
-        XCTAssertTrue(app.policies.isEmpty)
-        XCTAssertEqual(app.activations, 0)
+        app.windows.showMain()
+        let settings = TestWindow()
+        app.windows.showSettings(settings)
+        XCTAssertFalse(app.windows.hasKeyWindow)
+        XCTAssertTrue(settings.events.isEmpty)
+        XCTAssertEqual(app.created.count, 1)
+        XCTAssertEqual(app.application.activations, 1)
     }
 
     func testMenuBarPreferenceDefaultsOnAndPersistsBothChoices() throws {

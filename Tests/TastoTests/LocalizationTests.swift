@@ -99,7 +99,7 @@ final class LocalizationTests: XCTestCase {
                                hasCheckedBluetooth: checked, bluetoothPoweredOn: powered)
         }
         var result = [
-            l.close, l.showInspectorHelp, l.addDeviceHelp, l.syncAllLabel, l.syncAllHelp,
+            l.close, l.openMainWindow, l.showInspectorHelp, l.addDeviceHelp, l.syncAllLabel, l.syncAllHelp,
             l.menuOtherPairedSection, l.menuPairNewDevice, l.menuConnectAll, l.menuDisconnectAll,
             l.menuRefreshDevices, l.menuOpenBluetoothSettings, l.badgeSync, l.badgeActive,
             l.actionConnect, l.actionConnecting, l.actionConnected, l.actionDisconnect, l.actionPair,
