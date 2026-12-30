@@ -119,9 +119,9 @@ struct L10n: Sendable {
         case .connecting:
             return t("正在建立连接…", "Connecting…", "연결 중…")
         case .failed(_, requiresAppRestart: true):
-            return t("蓝牙状态异常 · 请重启 Tasto", "Bluetooth stuck · Restart Tasto", "Bluetooth 오류, 재시작 필요")
+            return t("蓝牙状态异常，请重启 Tasto", "Bluetooth stuck, restart Tasto", "Bluetooth 오류, 재시작 필요")
         case .failed:
-            return t("连接失败 · 请检查蓝牙后重试", "Failed · Check Bluetooth & retry", "연결 실패, Bluetooth 확인")
+            return t("连接失败，请检查蓝牙后重试", "Failed, check Bluetooth & retry", "연결 실패, Bluetooth 확인")
         case .disconnected:
             return t("已配对", "Paired", "페어링됨")
         }
@@ -166,7 +166,7 @@ struct L10n: Sendable {
     }
     var pairingGuideOpenSettings: String { t("打开 Mac 蓝牙设置", "Open Bluetooth Settings", "Bluetooth 설정 열기") }
     var pairingGuideRefresh: String { t("刷新列表", "Refresh", "새로 고침") }
-    var restartRequiredHint: String { t("蓝牙连接状态异常，请重启 Tasto 恢复", "Bluetooth session stuck · Restart Tasto", "Bluetooth 오류로 Tasto 재시작 필요") }
+    var restartRequiredHint: String { t("蓝牙连接状态异常，请重启 Tasto 恢复", "Bluetooth session stuck, restart Tasto", "Bluetooth 오류로 Tasto 재시작 필요") }
     var restartRequiredAction: String { t("立即重启", "Restart", "재시작") }
     var pairingFailedHint: String { t("连不上？可能需要重新配对", "Can’t connect? May need re-pairing", "연결되지 않으면 다시 페어링하세요") }
     var pairingFailedAction: String { t("查看指引", "Guide", "안내 보기") }

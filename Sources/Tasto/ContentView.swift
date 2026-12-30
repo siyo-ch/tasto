@@ -1115,6 +1115,7 @@ private struct FindMyDeviceRow: View {
                 .monospacedDigit()
                 .foregroundStyle(state.isFailed ? palette.caution : palette.textSecondary)
                 .lineLimit(1)
+                .minimumScaleFactor(state.isFailed ? 0.8 : 1)
                 .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
