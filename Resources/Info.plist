@@ -32,6 +32,8 @@
 	<string>6</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
+	<key>LSUIElement</key>
+	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Tasto uses Classic Bluetooth HID to control volume and media playback on nearby iPhone, iPad, and Android devices.</string>
 	<key>NSHighResolutionCapable</key>

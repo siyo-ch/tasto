@@ -28,9 +28,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             container.addSubview(host)
             self.hostingView = host
         }
-        NSApp.activate(ignoringOtherApps: true)
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        window.makeKeyAndOrderFront(nil)
+        coordinator.windows.showSettings(window)
         window.orderFrontRegardless()
     }
 
@@ -48,6 +46,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.titlebarSeparatorStyle = .none
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
+        window.isRestorable = false
         window.standardWindowButton(.zoomButton)?.isEnabled = false
 
         let backdrop = NSVisualEffectView(frame: NSRect(origin: .zero, size: Self.size))

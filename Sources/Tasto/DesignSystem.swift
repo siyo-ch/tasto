@@ -270,12 +270,22 @@ struct VisualEffectBackdrop: NSViewRepresentable {
 }
 
 private final class NonHitTestingView: NSView {
+    weak var windows: WindowLifecycle?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window { windows?.registerMain(window) }
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 struct MainWindowConfigurator: NSViewRepresentable {
+    let windows: WindowLifecycle
+
     func makeNSView(context: Context) -> NSView {
         let view = NonHitTestingView()
+        view.windows = windows
         DispatchQueue.main.async {
             configure(window: view.window)
         }

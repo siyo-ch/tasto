@@ -144,7 +144,7 @@ struct RemoteDeckView: View {
                 }
                 .allowsHitTesting(false)
             } else {
-                MainWindowConfigurator()
+                MainWindowConfigurator(windows: coordinator.windows)
                     .allowsHitTesting(false)
             }
         }

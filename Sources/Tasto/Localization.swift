@@ -252,7 +252,7 @@ struct L10n: Sendable {
     var hudPreview: String { t("预览", "Preview") }
 
     var launchAtLoginTitle: String { t("登录时启动", "Launch at Login") }
-    var launchAtLoginSubtitle: String { t("开机自动在菜单栏运行", "Start automatically in menu bar") }
+    var launchAtLoginSubtitle: String { t("登录后自动在后台运行", "Start in the background when you log in") }
     var launchAtLoginNeedsApproval: String { t("需在系统「登录项」中允许", "Approve in System Settings → Login Items") }
     var launchAtLoginOpenSettings: String { t("去允许", "Approve") }
     var launchAtLoginMoveToAppsHint: String { t("请先将 Tasto 移至「应用程序」文件夹", "Move Tasto to Applications first") }

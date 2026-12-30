@@ -4,6 +4,7 @@ import Combine
 
 @MainActor
 final class TastoCoordinator: ObservableObject {
+    let windows = WindowLifecycle(application: NSApplication.shared)
     let logger: LogStore
     let hid: ClassicHIDTransport
     let hud = FloatingHUDController()
@@ -32,10 +33,26 @@ final class TastoCoordinator: ObservableObject {
     private let settingsWindowController = SettingsWindowController()
     weak var menuBarAnchor: NSView?
     lazy var manualUpdates = ManualUpdatePresenter(updater: updater, dismissMenu: { [weak self] in
-        guard let popover = self?.menuBarAnchor?.window, popover.isVisible else { return false }
+        self?.dismissMenu() ?? false
+    })
+
+    private func dismissMenu() -> Bool {
+        guard let popover = menuBarAnchor?.window, popover.isVisible else { return false }
         popover.orderOut(nil)
         return true
-    })
+    }
+
+    func reopenWindow() {
+        guard !hasShutDown else { return }
+        if dismissMenu() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.hasShutDown else { return }
+                self.windows.reopen()
+            }
+        } else {
+            windows.reopen()
+        }
+    }
 
     func presentActivation() {
         guard license.status.canActivate else { return }
@@ -53,6 +70,7 @@ final class TastoCoordinator: ObservableObject {
     }
 
     func openSettingsWindow(tab: SettingsTab? = nil) {
+        guard !hasShutDown else { return }
         if let tab { selectedSettingsTab = tab }
 
         // A native menu may temporarily own key focus during Customize Shortcuts.
@@ -64,7 +82,7 @@ final class TastoCoordinator: ObservableObject {
             source.orderOut(nil)
             // Let menu tracking finish restoring focus before making Settings key.
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, !self.hasShutDown else { return }
                 self.settingsWindowController.show(for: self, on: screen)
             }
         } else {
@@ -279,6 +297,7 @@ final class TastoCoordinator: ObservableObject {
             .sink { [weak self] _ in
                 self?.hid.refreshPairedDevices()
                 self?.launchAtLogin.refresh()
+                self?.updater.resumeLoginReminderIfActive()
             }
             .store(in: &cancellables)
 
@@ -475,17 +494,33 @@ final class TastoCoordinator: ObservableObject {
     }
 }
 
+@MainActor
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
-    weak var coordinator: TastoCoordinator?
+    // Neither scene needs to appear for a login item to start or shut down.
+    lazy var coordinator = TastoCoordinator()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.setActivationPolicy(.regular)
+        let event = NSAppleEventManager.shared().currentAppleEvent
+        _ = coordinator.hotkeys
+        coordinator.windows.didFinishLaunching(with: event) {
+            coordinator.updater.beginSilentLogin { [weak windows = coordinator.windows] in
+                NSApp.isActive && windows?.hasKeyWindow == true
+            }
+        }
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        coordinator.reopenWindow()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        MainActor.assumeIsolated {
-            coordinator?.shutdown()
-        }
+        coordinator.windows.terminate()
+        coordinator.shutdown()
     }
 }
 
@@ -507,7 +542,16 @@ private struct MenuBarStatusIcon: View {
 
 struct TastoApp: App {
     @NSApplicationDelegateAdaptor(AppLifecycleDelegate.self) private var appDelegate
-    @StateObject private var coordinator = TastoCoordinator()
+
+    var body: some Scene {
+        TastoScenes(coordinator: appDelegate.coordinator, windows: appDelegate.coordinator.windows)
+    }
+}
+
+private struct TastoScenes: Scene {
+    @ObservedObject var coordinator: TastoCoordinator
+    @ObservedObject var windows: WindowLifecycle
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup("Tasto", id: "main") {
@@ -519,10 +563,11 @@ struct TastoApp: App {
                 hotkeys: coordinator.hotkeys,
                 launchAtLogin: coordinator.launchAtLogin
             )
-            .onAppear {
-                appDelegate.coordinator = coordinator
-                _ = coordinator.hotkeys
-            }
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .onChange(of: windows.mainWindowRequest, initial: true) {
+            windows.openMainIfNeeded { openWindow(id: "main") }
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
@@ -537,10 +582,6 @@ struct TastoApp: App {
                 hotkeys: coordinator.hotkeys,
                 launchAtLogin: coordinator.launchAtLogin
             )
-            .onAppear {
-                appDelegate.coordinator = coordinator
-                _ = coordinator.hotkeys
-            }
         } label: {
             MenuBarStatusIcon(hid: coordinator.hid)
         }
