@@ -1,9 +1,23 @@
 import Carbon
 import Foundation
 
+enum ShortcutKeyToken: Equatable {
+    case text(String)
+    case symbol(String)
+}
+
 extension ShortcutBinding {
     func compactLabel(using l10n: L10n) -> String {
         modifiers.symbols + trigger.label(using: l10n)
+    }
+
+    func keyTokens(using l10n: L10n) -> [ShortcutKeyToken] {
+        var keys = modifiers.symbols.map { ShortcutKeyToken.text(String($0)) }
+        switch trigger {
+        case .mediaKey(let command): keys.append(.symbol(command.symbolName))
+        case .virtualKey: keys.append(.text(trigger.label(using: l10n)))
+        }
+        return keys
     }
 }
 

@@ -113,7 +113,7 @@ final class LocalizationTests: XCTestCase {
             l.accessibilityGrant, l.shortcutRetryHint, l.shortcutAccessMissing, l.shortcutAccessRecovery,
             l.revealTasto, l.cancel, l.tabGeneral, l.tabBluetooth, l.tabLogs, l.generalSubtitle,
             l.shortcutsSubtitle, l.bluetoothSubtitle, l.mediaShortcuts, l.deviceShortcuts,
-            l.tabShortcuts, l.customizeShortcuts, l.enableShortcuts, l.recordShortcut, l.clearShortcut,
+            l.tabShortcuts, l.customizeShortcuts, l.enableShortcuts, l.record, l.recordShortcut, l.clearShortcut,
             l.pressKeys, l.shortcutHint, l.shortcutInstructions, l.resetShortcuts, l.tabSettings,
             l.settingsWindowTitle, l.hudSettingTitle, l.hudSettingSubtitle, l.hudPreview,
             l.launchAtLoginTitle, l.launchAtLoginSubtitle, l.launchAtLoginNeedsApproval,

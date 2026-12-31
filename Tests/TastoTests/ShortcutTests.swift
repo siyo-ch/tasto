@@ -7,6 +7,27 @@ final class ShortcutTests: XCTestCase {
         ShortcutBinding(trigger: .keyboard(CGKeyCode(code)), modifiers: modifiers)
     }
 
+    func testMediaKeycapsKeepModifierOrderAndCompactLabel() {
+        let l10n = L10n(language: .english)
+        let volume = key(kVK_VolumeUp, [.command, .shift, .option, .control])
+        XCTAssertEqual(volume.keyTokens(using: l10n), [
+            .text("⌃"), .text("⌥"), .text("⇧"), .text("⌘"), .symbol("speaker.wave.3.fill")
+        ])
+        XCTAssertEqual(volume.compactLabel(using: l10n), "⌃⌥⇧⌘Vol+")
+        let play = ShortcutBinding(trigger: .mediaKey(.playPause), modifiers: .option)
+        XCTAssertEqual(play.keyTokens(using: l10n), [.text("⌥"), .symbol("playpause.fill")])
+    }
+
+    func testVirtualKeycapsKeepEachKeyInOneToken() {
+        let l10n = L10n(language: .english)
+        let letter = key(kVK_ANSI_P).compactLabel(using: l10n)
+        XCTAssertEqual(key(kVK_ANSI_P, [.option, .control]).keyTokens(using: l10n),
+                       [.text("⌃"), .text("⌥"), .text(letter)])
+        XCTAssertEqual(key(kVK_Return, .command).keyTokens(using: l10n), [.text("⌘"), .text("↩")])
+        XCTAssertEqual(key(kVK_F12, .shift).keyTokens(using: l10n), [.text("⇧"), .text("F12")])
+        XCTAssertEqual(key(kVK_F20).keyTokens(using: l10n), [.text("F20")])
+    }
+
     func testShortcutStatusRequiresPermissionAndRunningTap() {
         // A saved preference can outlive macOS trust for the installed app.
         XCTAssertEqual(GlobalShortcutStatus(enabled: true, trusted: false, tapRunning: false), .permissionRequired)

@@ -261,6 +261,7 @@ struct L10n: Sendable {
     var tabShortcuts: String { t("快捷键", "Shortcuts", "단축키") }
     var customizeShortcuts: String { t("自定义快捷键…", "Customize Shortcuts…", "단축키 사용자화…") }
     var enableShortcuts: String { t("启用全局快捷键", "Enable Global Shortcuts", "전역 단축키 사용") }
+    var record: String { t("录制", "Record", "입력") }
     var recordShortcut: String { t("录制快捷键", "Record Shortcut", "단축키 입력") }
     var clearShortcut: String { t("清除快捷键", "Clear Shortcut", "단축키 지우기") }
     var pressKeys: String { t("请按键…", "Press keys…", "키를 누르세요…") }

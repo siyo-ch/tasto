@@ -122,13 +122,17 @@ struct SettingsDialogView: View {
             palette.hairline
                 .frame(width: 0.75)
                 .frame(maxHeight: .infinity)
-            SettingsContentColumn(showsSupporterFooter: showsSupporterFooter) {
-                pageHeader
-            } content: {
-                if tab == .logs {
+            if tab == .logs {
+                SettingsContentColumn(showsSupporterFooter: false, bottomPadding: 20) {
+                    pageHeader
+                } content: {
                     console
-                } else {
-                    ScrollView {
+                }
+            } else {
+                ScrollView(.vertical) {
+                    SettingsContentColumn(showsSupporterFooter: showsSupporterFooter) {
+                        pageHeader
+                    } content: {
                         VStack(alignment: .leading, spacing: showsSupporterFooter ? 24 : 14) {
                             switch tab {
                             case .general: general
@@ -137,11 +141,10 @@ struct SettingsDialogView: View {
                             case .logs: EmptyView()
                             }
                         }
-                        .padding(.bottom, 4)
                     }
-                    .scrollIndicators(.automatic)
-                    .id(tab)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .id(tab)
             }
         }
         .frame(width: SettingsWindowController.size.width, height: SettingsWindowController.size.height)
@@ -175,6 +178,7 @@ struct SettingsDialogView: View {
 
 struct SettingsContentColumn<Header: View, Content: View>: View {
     let showsSupporterFooter: Bool
+    var bottomPadding: CGFloat = 24
     @ViewBuilder let header: Header
     @ViewBuilder let content: Content
 
@@ -185,7 +189,7 @@ struct SettingsContentColumn<Header: View, Content: View>: View {
         }
         .padding(.top, 42)
         .padding(.horizontal, 24)
-        .padding(.bottom, 20)
+        .padding(.bottom, bottomPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
@@ -213,7 +217,7 @@ struct SettingsSidebar: View {
                     Text(l10n.sidebarVersionLabel(version))
                         .font(.system(size: 11.5, weight: .regular))
                         .monospacedDigit()
-                        .foregroundStyle(palette.textSecondary)
+                        .foregroundStyle(palette.settingsSecondary)
                         .lineLimit(1)
                 }
             }
@@ -237,7 +241,7 @@ struct SettingsSidebar: View {
         .padding(.bottom, 16)
         .frame(width: 212)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(palette.sectionFill.ignoresSafeArea().allowsHitTesting(false))
+        .background(palette.settingsSidebarFill.ignoresSafeArea().allowsHitTesting(false))
     }
 
     private func sidebarButton(_ item: SettingsTab) -> some View {
@@ -249,19 +253,19 @@ struct SettingsSidebar: View {
             HStack(spacing: 9) {
                 Image(systemName: item.symbol)
                     .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? palette.accent : palette.textSecondary)
+                    .foregroundStyle(selected ? palette.accent : palette.settingsSecondary)
                     .frame(width: 18)
                 Text(item.title(l10n))
                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
                     .tracking(-0.05)
-                    .foregroundStyle(selected ? palette.textPrimary : palette.textSecondary)
+                    .foregroundStyle(selected ? palette.textPrimary : palette.settingsSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if item == .logs {
                     Text(logCount.formatted())
                         .font(.system(size: 10.5, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(selected ? palette.accent : palette.textSecondary)
+                        .foregroundStyle(selected ? palette.accent : palette.settingsSecondary)
                         .padding(.horizontal, 6.5)
                         .frame(height: 18)
                         .background(
@@ -305,7 +309,7 @@ extension SettingsDialogView {
                     .foregroundStyle(palette.textPrimary)
                 Text(tab == .shortcuts ? shortcutHelp : tab.subtitle(l10n))
                     .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(tab == .shortcuts && hotkeys.invalidRecording ? palette.caution : palette.textSecondary)
+                    .foregroundStyle(tab == .shortcuts && hotkeys.invalidRecording ? palette.caution : palette.settingsSecondary)
             }
             Spacer(minLength: 0)
             if tab == .logs {
@@ -339,7 +343,7 @@ extension SettingsDialogView {
         return VStack(alignment: .leading, spacing: 0, content: content)
             .padding(.horizontal, Self.cardHorizontalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(palette.sectionFill))
+            .background(shape.fill(palette.settingsCardFill))
             .clipShape(shape)
             .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
@@ -358,7 +362,7 @@ extension SettingsDialogView {
                     Text(subtitle)
                         .font(.system(size: 11.5, weight: .regular))
                         .monospacedDigit()
-                        .foregroundStyle(color ?? palette.textSecondary)
+                        .foregroundStyle(color ?? palette.settingsSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -451,7 +455,7 @@ extension SettingsDialogView {
                 row(l10n.updatesTitle, l10n.sourceUpdates) {
                     Text(updater.versionLabel(using: l10n))
                         .font(.system(size: 11.5))
-                        .foregroundStyle(palette.textSecondary)
+                        .foregroundStyle(palette.settingsSecondary)
                 }
             } else {
                 row(l10n.updatesTitle, l10n.trialUpdates) {
@@ -499,13 +503,13 @@ extension SettingsDialogView {
             if case .trial = license.status {
                 Text(l10n.trialHint)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(palette.settingsSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if license.status.canActivate || license.status.isActivated {
                 Text(license.configurationMissing ? l10n.licenseError(.configuration) : l10n.licenseTerms)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(palette.settingsSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if license.status.canActivate {
@@ -550,7 +554,7 @@ extension SettingsDialogView {
         let status = hotkeys.status
         card {
             row(l10n.enableShortcuts, license.status == .trialExpired ? l10n.shortcutsPaused : l10n.hotkeyStatus(status),
-                color: license.status == .trialExpired ? palette.textSecondary : palette.hotkeyStatusColor(status)) {
+                color: license.status == .trialExpired ? palette.settingsSecondary : palette.hotkeyStatusColor(status)) {
                 if license.status != .trialExpired && status == .permissionRequired {
                     capsule(hotkeys.hasRequestedAccess ? l10n.showInspectorHelp : l10n.accessibilityGrant,
                             action: hotkeys.requestShortcutAccess)
@@ -561,7 +565,7 @@ extension SettingsDialogView {
             if license.status != .trialExpired && (status == .permissionRequired || status == .unavailable) {
                 ShortcutActivationHelp(hotkeys: hotkeys)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.textSecondary)
+                    .foregroundStyle(palette.settingsSecondary)
                     .padding(.bottom, 14)
             }
         }
@@ -570,7 +574,7 @@ extension SettingsDialogView {
         HStack {
             Text(shortcutHelp)
                 .font(.system(size: 11.5))
-                .foregroundStyle(hotkeys.invalidRecording ? palette.caution : palette.textSecondary)
+                .foregroundStyle(hotkeys.invalidRecording ? palette.caution : palette.settingsSecondary)
             Spacer()
             capsule(l10n.resetShortcuts) {
                 NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
@@ -583,86 +587,15 @@ extension SettingsDialogView {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.textSecondary)
+                .foregroundStyle(palette.settingsSecondary)
                 .padding(.leading, 6)
             card {
                 ForEach(actions) { action in
                     if action != actions.first { divider }
-                    shortcutRow(action).padding(.vertical, 9)
+                    SettingsShortcutRow(action: action, hotkeys: hotkeys, paused: license.status == .trialExpired,
+                                        l10n: l10n, palette: palette)
                 }
             }
-        }
-    }
-
-    private func shortcutRow(_ action: HotkeyAction) -> some View {
-        let binding = hotkeys.shortcuts[action]
-        let recording = hotkeys.recording == action
-        let title = l10n.shortcutTitle(action)
-
-        return HStack(spacing: 10) {
-            Image(systemName: action.command?.symbolName ?? "arrow.triangle.2.circlepath")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(palette.textSecondary)
-                .frame(width: 20)
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .tracking(-0.05)
-                .foregroundStyle(palette.textPrimary)
-            Spacer()
-            Button {
-                if recording { hotkeys.cancelRecording() }
-                else { hotkeys.beginRecording(action) }
-            } label: {
-                HStack(spacing: 5) {
-                    if recording {
-                        Text(l10n.pressKeys)
-                    } else if let binding {
-                        switch binding.trigger {
-                        case .mediaKey(let command):
-                            Text(binding.modifiers.symbols)
-                            Image(systemName: command.symbolName)
-                                .font(.system(size: 11.5, weight: .semibold))
-                        case .virtualKey:
-                            Text(binding.compactLabel(using: l10n))
-                        }
-                    } else {
-                        Text(l10n.recordShortcut)
-                    }
-                }
-                .font(.system(size: 11.5, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(recording ? palette.accent : (binding == nil ? palette.textSecondary : palette.textPrimary))
-                .frame(width: 132, height: 28)
-                .contentShape(Capsule())
-                .tastoLiquidGlass(
-                    in: Capsule(),
-                    tint: recording ? palette.accentTint.opacity(0.2) : nil,
-                    interactive: true,
-                    reduceTransparency: reduceTransparency,
-                    fallbackColor: recording ? palette.accentSoftFill : palette.fallbackGlassFill
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(license.status == .trialExpired)
-            .accessibilityLabel(title + " " + (recording ? l10n.pressKeys : binding?.compactLabel(using: l10n) ?? l10n.recordShortcut))
-
-            ZStack {
-                if binding != nil {
-                    Button {
-                        hotkeys.clearShortcut(action)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(palette.textSecondary)
-                            .frame(width: 20, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(l10n.clearShortcut)
-                    .accessibilityLabel(l10n.clearShortcut + " " + title)
-                }
-            }
-            .frame(width: 20)
         }
     }
 
@@ -721,7 +654,7 @@ extension SettingsDialogView {
             infoRow(
                 l10n.infoHIDService,
                 hid.isServicePublished ? l10n.infoHIDActive(psm: hid.publishedPSM) : l10n.infoHIDInactive,
-                valueColor: hid.isServicePublished ? palette.accent : palette.textSecondary
+                valueColor: hid.isServicePublished ? palette.accent : palette.settingsSecondary
             )
             divider
             infoRow(l10n.infoPairedPeers, "\(hid.pairedDevices.count)")
@@ -740,7 +673,7 @@ extension SettingsDialogView {
             Text(value)
                 .font(.system(size: 13, weight: .regular))
                 .monospacedDigit()
-                .foregroundStyle(valueColor ?? palette.textSecondary)
+                .foregroundStyle(valueColor ?? palette.settingsSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(value)
@@ -787,6 +720,139 @@ extension SettingsDialogView {
         case .hid: return Color(red: 0.48, green: 0.77, blue: 0.51)
         case .hotkey: return Color(red: 0.92, green: 0.72, blue: 0.28)
         }
+    }
+}
+
+private struct SettingsShortcutRow: View {
+    let action: HotkeyAction
+    @ObservedObject var hotkeys: GlobalHotkeyMonitor
+    let paused: Bool
+    let l10n: L10n
+    let palette: TastoPalette
+
+    private enum Control: Hashable { case record, clear }
+    @State private var hovered = false
+    @FocusState private var focus: Control?
+    @AccessibilityFocusState private var accessibilityFocus: Control?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var binding: ShortcutBinding? { hotkeys.shortcuts[action] }
+    private var recording: Bool { hotkeys.recording == action }
+    private var highlighted: Bool { hovered || focus != nil || accessibilityFocus != nil }
+    private var title: String { l10n.shortcutTitle(action) }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: action.command?.symbolName ?? "arrow.triangle.2.circlepath")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(palette.settingsSecondary)
+                .frame(width: 20)
+            Text(title)
+                .font(.system(size: 13, weight: .medium))
+                .tracking(-0.05)
+                .foregroundStyle(palette.textPrimary)
+            Spacer(minLength: 0)
+            HStack(spacing: 6) {
+                if binding != nil { clearButton }
+                Button {
+                    if recording { hotkeys.cancelRecording() }
+                    else { hotkeys.beginRecording(action) }
+                } label: {
+                    recorderLabel.contentShape(Rectangle())
+                }
+                .disabled(paused)
+                .pointerStyle(paused ? nil : .link)
+                .focused($focus, equals: .record)
+                .accessibilityFocused($accessibilityFocus, equals: .record)
+                .accessibilityLabel(title + " " + (recording ? l10n.pressKeys : binding?.compactLabel(using: l10n) ?? l10n.recordShortcut))
+                .help(recording ? l10n.shortcutInstructions : l10n.recordShortcut)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .animation(reduceMotion ? nil : TastoMotion.hover, value: highlighted)
+        }
+        .frame(minHeight: 28)
+        .padding(.vertical, 9)
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+    }
+
+    private var clearButton: some View {
+        Button {
+            hotkeys.clearShortcut(action)
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 8.5, weight: .semibold))
+                .foregroundStyle(palette.settingsSecondary)
+                .frame(width: 20, height: 20)
+                .background(palette.rowSelected, in: Circle())
+                // Keep the button in the focus order and fade only its artwork.
+                .opacity(highlighted || recording ? 1 : 0)
+                .contentShape(Circle())
+        }
+        .pointerStyle(.link)
+        .focused($focus, equals: .clear)
+        .accessibilityFocused($accessibilityFocus, equals: .clear)
+        .accessibilityLabel(l10n.clearShortcut + " " + title)
+        .help(l10n.clearShortcut)
+    }
+
+    @ViewBuilder private var recorderLabel: some View {
+        if recording {
+            let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+            Text(l10n.pressKeys)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(palette.accent)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .background(palette.accentSoftFill, in: shape)
+                .overlay(shape.strokeBorder(palette.accent, lineWidth: 1.25).allowsHitTesting(false))
+        } else if let binding {
+            HStack(spacing: 4) {
+                ForEach(Array(binding.keyTokens(using: l10n).enumerated()), id: \.offset) { _, key in
+                    keycap(key)
+                }
+            }
+            .opacity(paused ? 0.55 : 1)
+        } else {
+            Text(l10n.record)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(paused ? palette.textTertiary : (highlighted ? palette.textPrimary : palette.settingsSecondary))
+                .frame(height: 24)
+                .background {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(highlighted && !paused ? palette.rowHover : .clear)
+                        .padding(.horizontal, -6)
+                        .allowsHitTesting(false)
+                }
+        }
+    }
+
+    private func keycap(_ key: ShortcutKeyToken) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+        let ink: Color = palette.isDark ? .white : .black
+        let fill = palette.isDark ? 0.055 : 0.035
+        let border = palette.isDark ? 0.16 : 0.14
+        let active = highlighted && !paused
+        return Group {
+            switch key {
+            case .text(let value):
+                Text(value)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(palette.textPrimary.opacity(0.86))
+                    .offset(y: value == "⌃" ? 1.5 : 0)
+            case .symbol(let name):
+                Image(systemName: name)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(palette.textPrimary.opacity(0.82))
+                    .frame(width: 13)
+            }
+        }
+        .padding(.horizontal, 6)
+        .frame(minWidth: 24, minHeight: 24, maxHeight: 24)
+        .background(ink.opacity(fill + (active ? 0.04 : 0)), in: shape)
+        .overlay(shape.strokeBorder(ink.opacity(border + (active ? 0.10 : 0)), lineWidth: 0.75)
+            .allowsHitTesting(false))
     }
 }
 

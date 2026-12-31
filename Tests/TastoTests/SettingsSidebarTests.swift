@@ -3,6 +3,22 @@ import XCTest
 @testable import Tasto
 
 final class SettingsSidebarTests: XCTestCase {
+    func testSettingsSurfacesRespectReduceTransparency() {
+        for scheme in [ColorScheme.light, .dark] {
+            let palette = TastoPalette(colorScheme: scheme)
+            let reduced = TastoPalette(colorScheme: scheme, reduceTransparency: true)
+            let environment = EnvironmentValues()
+            for surface in [palette.settingsSidebarFill, palette.settingsCardFill] {
+                let opacity = surface.resolve(in: environment).opacity
+                XCTAssertGreaterThan(opacity, 0)
+                XCTAssertLessThan(opacity, palette.sectionFill.resolve(in: environment).opacity)
+            }
+            XCTAssertEqual(reduced.settingsSidebarFill, reduced.sectionFill)
+            XCTAssertEqual(reduced.settingsCardFill, reduced.sectionFill)
+            XCTAssertEqual(reduced.settingsSecondary, reduced.textSecondary)
+        }
+    }
+
     @MainActor
     func testSwitchingTabsKeepsSidebarHeaderStill() throws {
         for language in ["en", "zh-Hans", "ko"] {
@@ -54,6 +70,8 @@ final class SettingsSidebarTests: XCTestCase {
 
         let standard = try rows(supporterFooter: false)
         let supporter = try rows(supporterFooter: true)
+        XCTAssertEqual(standard.header, 42 * 2)
+        XCTAssertEqual(standard.card, (42 + 36 + 16 + 1) * 2 - 1)
         XCTAssertEqual(supporter.header, standard.header)
         // Supporter rows have two additional points of padding above their text.
         XCTAssertEqual(supporter.card + 4, standard.card)

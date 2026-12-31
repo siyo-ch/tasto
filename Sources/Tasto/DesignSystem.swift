@@ -73,6 +73,19 @@ struct TastoPalette {
             : Color.white.opacity(0.56)
     }
 
+    var settingsSidebarFill: Color {
+        reduceTransparency ? sectionFill : Color.white.opacity(isDark ? 0.03 : 0.22)
+    }
+
+    var settingsCardFill: Color {
+        reduceTransparency ? sectionFill : Color.white.opacity(isDark ? 0.04 : 0.30)
+    }
+
+    // Blend with the local surface so secondary labels stay legible across a split wallpaper.
+    var settingsSecondary: Color {
+        reduceTransparency ? textSecondary : textPrimary.opacity(0.70)
+    }
+
     var recessedTray: Color {
         if reduceTransparency {
             return isDark
