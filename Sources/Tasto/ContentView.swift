@@ -288,62 +288,41 @@ struct RemoteDeckView: View {
 
     // MARK: - 2. Device List Card (Apple Find My Layout + Native Liquid Glass Controls)
 
+    private func sectionTitle(_ title: String, palette: TastoPalette) -> some View {
+        Text(title)
+            .font(.system(size: 12.5, weight: .semibold))
+            .tracking(-0.1)
+            .foregroundStyle(palette.textPrimary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
     private func deviceStageCard(palette: TastoPalette, l10n: L10n) -> some View {
         let devices = coordinator.visibleStageDevices
         let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
 
         return VStack(spacing: 4) {
-            // Find My section title — no leading green dot
             HStack(spacing: 8) {
-                Text(
+                sectionTitle(
                     l10n.stageHeaderTitle(
                         connectedCount: hid.connectedCount,
                         isAnyConnecting: hid.isAnyConnecting,
                         hasCheckedBluetooth: hid.hasCheckedBluetooth,
                         bluetoothPoweredOn: hid.bluetoothPoweredOn
-                    )
+                    ),
+                    palette: palette
                 )
-                .font(.system(size: 12, weight: .semibold))
-                .tracking(0.1)
-                .foregroundStyle(palette.textSecondary)
                 .monospacedDigit()
-                .lineLimit(1)
 
                 Spacer(minLength: 4)
 
-                TastoGlassGroup(spacing: 6) {
-                    HStack(spacing: 6) {
-                        if hid.connectedCount >= 2 {
-                            Button {
-                                coordinator.broadcastToAllConnected.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "dot.radiowaves.left.and.right")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                    Text(l10n.syncAllLabel)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                                .foregroundStyle(coordinator.isBroadcastActive ? palette.accent : palette.textPrimary)
-                                .padding(.horizontal, 10)
-                                .frame(height: 26)
-                                .contentShape(Capsule(style: .continuous))
-                                .tastoLiquidGlass(
-                                    in: Capsule(style: .continuous),
-                                    tint: coordinator.isBroadcastActive ? palette.accentTint.opacity(0.20) : nil,
-                                    interactive: true,
-                                    reduceTransparency: reduceTransparency,
-                                    fallbackColor: coordinator.isBroadcastActive ? palette.accentSoftFill : palette.fallbackGlassFill
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .help(l10n.syncAllHelp)
-                        }
-
-                        addDeviceMenu(devices: devices, palette: palette, l10n: l10n)
+                if hid.connectedCount >= 2 {
+                    SyncAllButton(isActive: coordinator.isBroadcastActive, palette: palette, l10n: l10n) {
+                        coordinator.broadcastToAllConnected.toggle()
                     }
                 }
+
+                addDeviceMenu(devices: devices, palette: palette, l10n: l10n)
             }
             .padding(.horizontal, 12)
             .padding(.top, 10)
@@ -410,7 +389,7 @@ struct RemoteDeckView: View {
             .padding(.horizontal, TastoLayout.trayPadding)
             .padding(.bottom, TastoLayout.trayPadding)
         }
-        .background(shape.fill(palette.sectionFill))
+        .background(shape.fill(palette.translucentCardFill))
         .clipShape(shape)
         .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
@@ -501,7 +480,7 @@ struct RemoteDeckView: View {
                         : l10n.emptyRequestingPermission
                 )
                 .font(.system(size: 11.5, weight: .regular))
-                .foregroundStyle(palette.textSecondary)
+                .foregroundStyle(palette.translucentSecondary)
                 .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -753,12 +732,7 @@ struct RemoteDeckView: View {
         return VStack(spacing: 8) {
             // Stable target device title (never changes when adjusting volume)
             HStack(spacing: 8) {
-                Text(target)
-                    .font(.system(size: isConnected ? 12.5 : 10.5, weight: .semibold))
-                    .tracking(isConnected ? -0.1 : 0.7)
-                    .foregroundStyle(isConnected ? palette.textPrimary : palette.textTertiary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                sectionTitle(target, palette: palette)
                     .help(target)
 
                 Spacer(minLength: 8)
@@ -915,7 +889,9 @@ struct RemoteDeckView: View {
                         .lineLimit(1)
                     Text(license.status == .trialExpired ? l10n.shortcutsPaused : l10n.hotkeyStatus(status))
                         .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(license.status == .trialExpired ? palette.textSecondary : palette.hotkeyStatusColor(status))
+                        .foregroundStyle(license.status == .trialExpired
+                            ? palette.translucentSecondary
+                            : palette.hotkeyStatusColor(status, inPanel: true))
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -936,11 +912,11 @@ struct RemoteDeckView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "hand.raised")
                                 .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(palette.textSecondary)
+                                .foregroundStyle(palette.translucentSecondary)
 
                             Text(l10n.accessibilityRequired)
                                 .font(.system(size: 11, weight: .regular))
-                                .foregroundStyle(palette.textSecondary)
+                                .foregroundStyle(palette.translucentSecondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -975,7 +951,7 @@ struct RemoteDeckView: View {
                 .padding(.vertical, 8)
             }
         }
-        .background(shape.fill(palette.sectionFill))
+        .background(shape.fill(palette.translucentCardFill))
         .clipShape(shape)
         .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
@@ -989,6 +965,37 @@ struct RemoteDeckView: View {
             guard !Task.isCancelled else { return }
             highlightedCommand = nil
         }
+    }
+}
+
+private struct SyncAllButton: View {
+    let isActive: Bool
+    let palette: TastoPalette
+    let l10n: L10n
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 10, weight: .medium))
+                    .accessibilityHidden(true)
+                Text(l10n.syncAllLabel)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(isActive ? palette.accent : palette.translucentSecondary)
+            .padding(.horizontal, 6)
+            .frame(height: 26)
+            .fixedSize()
+            .contentShape(Rectangle())
+            .background(isHovered ? palette.rowHover : .clear, in: .rect(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(l10n.syncAllHelp)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 }
 
@@ -1097,7 +1104,7 @@ private struct FindMyDeviceRow: View {
                 subtitle
                     .font(.system(size: 11.5, weight: .regular))
                     .monospacedDigit()
-                    .foregroundStyle(state.isFailed ? palette.caution : palette.textSecondary)
+                    .foregroundStyle(state.isFailed ? palette.caution : palette.translucentSecondary)
                     .lineLimit(1)
                     .minimumScaleFactor(state.isFailed ? 0.8 : 1)
                     .truncationMode(.tail)
@@ -1183,7 +1190,7 @@ private struct DeviceGlyph: View {
 
     private var glyphColor: Color {
         if isConnected && isTargeted { return palette.accent }
-        return isConnected || isConnecting ? palette.textPrimary : palette.textSecondary
+        return isConnected || isConnecting ? palette.textPrimary : palette.translucentSecondary
     }
 
     private func updatePulse() {

@@ -36,7 +36,7 @@ enum TastoMotion {
     static let reduced: Animation = .easeOut(duration: 0.15)
 }
 
-// MARK: - Adaptive Design Palette (Machined Graphite + Signal Vermilion)
+// MARK: - Adaptive Design Palette
 
 struct TastoPalette {
     let colorScheme: ColorScheme
@@ -77,12 +77,13 @@ struct TastoPalette {
         reduceTransparency ? sectionFill : Color.white.opacity(isDark ? 0.03 : 0.22)
     }
 
-    var settingsCardFill: Color {
+    /// Grouped cards in Settings and on both remote surfaces.
+    var translucentCardFill: Color {
         reduceTransparency ? sectionFill : Color.white.opacity(isDark ? 0.04 : 0.30)
     }
 
     // Blend with the local surface so secondary labels stay legible across a split wallpaper.
-    var settingsSecondary: Color {
+    var translucentSecondary: Color {
         reduceTransparency ? textSecondary : textPrimary.opacity(0.70)
     }
 
@@ -145,20 +146,21 @@ struct TastoPalette {
             : Color(red: 0.518, green: 0.549, blue: 0.604)
     }
 
-    // MARK: Single Signature Accent — Matcha Botanical Sage (Low-Saturation Calm Green)
+    // MARK: Rich Matcha
+
+    private static func rgb(_ hex: UInt32) -> Color {
+        Color(.sRGB, red: Double((hex >> 16) & 255) / 255, green: Double((hex >> 8) & 255) / 255,
+              blue: Double(hex & 255) / 255, opacity: 1)
+    }
 
     /// High-contrast ink for connected labels, checkmarks, and icons.
     var accent: Color {
-        isDark
-            ? Color(red: 0.510, green: 0.788, blue: 0.541) // #82C98A
-            : Color(red: 0.239, green: 0.420, blue: 0.259) // #3D6B42 (5.8:1 on white)
+        Self.rgb(isDark ? 0x4EC96B : 0x2F7A42)
     }
 
     /// Cleaner, slightly brighter matcha shade for Liquid Glass tints, toggles, and wave meters.
     var accentTint: Color {
-        isDark
-            ? Color(red: 0.424, green: 0.710, blue: 0.455) // #6CB574
-            : Color(red: 0.357, green: 0.604, blue: 0.384) // #5B9A62
+        Self.rgb(isDark ? 0x48A95D : 0x48A259)
     }
 
     var accentSoftFill: Color {
@@ -168,9 +170,7 @@ struct TastoPalette {
     // MARK: Strict Semantic Accents
 
     var destructive: Color {
-        isDark
-            ? Color(red: 0.949, green: 0.388, blue: 0.412) // #F26369
-            : Color(red: 0.776, green: 0.184, blue: 0.208) // #C62F35
+        Self.rgb(isDark ? 0xF4777B : 0xB63D49)
     }
 
     var caution: Color {
@@ -179,26 +179,20 @@ struct TastoPalette {
             : Color(red: 0.631, green: 0.384, blue: 0.027) // #A16207
     }
 
-    func hotkeyStatusColor(_ status: GlobalShortcutStatus) -> Color {
+    func hotkeyStatusColor(_ status: GlobalShortcutStatus, inPanel: Bool = false) -> Color {
         switch status {
+        // Keep the panel's small green label legible over darker wallpapers.
+        case .active where inPanel && !isDark && !reduceTransparency:
+            accent.mix(with: .black, by: 0.10)
         case .active: accent
-        case .off, .starting: textSecondary
+        case .off, .starting: inPanel ? translucentSecondary : textSecondary
         case .permissionRequired, .unavailable: caution
         }
     }
 
-    /// Warm orange ink for Volume Down HUD glyph and key highlight.
+    /// Warm orange for the Volume Down HUD, key highlight and level meter.
     var volumeDown: Color {
-        isDark
-            ? Color(red: 0.984, green: 0.573, blue: 0.235) // #FB923C
-            : Color(red: 0.851, green: 0.373, blue: 0.024) // #D95F06
-    }
-
-    /// Brighter warm orange for Liquid Glass tints and acoustic wave meters on Volume Down.
-    var volumeDownTint: Color {
-        isDark
-            ? Color(red: 0.976, green: 0.522, blue: 0.165) // #F9852A
-            : Color(red: 0.918, green: 0.451, blue: 0.086) // #EA7316
+        Self.rgb(isDark ? 0xF4A35A : 0xAA5016)
     }
 
     var hudFallbackFill: Color {
@@ -1004,7 +998,7 @@ struct AcousticPulseStrip: View {
                 intensity = 0.40 + (1.0 - dist) * 0.60
             case .mute: intensity = 0.7
             }
-            let baseColor = (activeCommand == .volumeDown) ? palette.volumeDownTint : palette.accentTint
+            let baseColor = (activeCommand == .volumeDown) ? palette.volumeDown : palette.accentTint
             return baseColor.opacity(intensity)
         }
 

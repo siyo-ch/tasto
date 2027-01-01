@@ -3,19 +3,72 @@ import XCTest
 @testable import Tasto
 
 final class SettingsSidebarTests: XCTestCase {
-    func testSettingsSurfacesRespectReduceTransparency() {
+    func testSharedAccentAndCommandColors() {
+        func srgb(_ color: Color) -> [Int] {
+            let value = color.resolve(in: EnvironmentValues())
+            return [value.red, value.green, value.blue, value.opacity].map { Int(($0 * 255).rounded()) }
+        }
+
+        for reduced in [false, true] {
+            let light = TastoPalette(colorScheme: .light, reduceTransparency: reduced)
+            let dark = TastoPalette(colorScheme: .dark, reduceTransparency: reduced)
+            XCTAssertEqual(srgb(light.accent), [0x2F, 0x7A, 0x42, 255])
+            XCTAssertEqual(srgb(dark.accent), [0x4E, 0xC9, 0x6B, 255])
+            XCTAssertEqual(srgb(light.accentTint), [0x48, 0xA2, 0x59, 255])
+            XCTAssertEqual(srgb(dark.accentTint), [0x48, 0xA9, 0x5D, 255])
+            XCTAssertEqual(srgb(light.volumeDown), [0xAA, 0x50, 0x16, 255])
+            XCTAssertEqual(srgb(dark.volumeDown), [0xF4, 0xA3, 0x5A, 255])
+            XCTAssertEqual(srgb(light.destructive), [0xB6, 0x3D, 0x49, 255])
+            XCTAssertEqual(srgb(dark.destructive), [0xF4, 0x77, 0x7B, 255])
+            for palette in [light, dark] {
+                XCTAssertEqual(palette.accentSoftFill, palette.accentTint.opacity(palette.isDark ? 0.20 : 0.14))
+            }
+        }
+    }
+
+    func testTranslucentCardsAndIndependentSurfaceFills() {
+        let light = TastoPalette(colorScheme: .light)
+        let dark = TastoPalette(colorScheme: .dark)
+        XCTAssertEqual(light.translucentCardFill, Color.white.opacity(0.30))
+        XCTAssertEqual(dark.translucentCardFill, Color.white.opacity(0.04))
+        XCTAssertEqual(light.sectionFill, Color.white.opacity(0.56))
+        XCTAssertEqual(dark.sectionFill, Color.white.opacity(0.065))
+        XCTAssertEqual(light.recessedTray, Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.05))
+        XCTAssertEqual(dark.recessedTray, Color.black.opacity(0.24))
+        XCTAssertEqual(light.hudFallbackFill, Color.white.opacity(0.94))
+        XCTAssertEqual(dark.hudFallbackFill, Color(red: 0.125, green: 0.133, blue: 0.153).opacity(0.94))
+    }
+
+    func testGroupedSurfacesRespectReduceTransparency() {
         for scheme in [ColorScheme.light, .dark] {
             let palette = TastoPalette(colorScheme: scheme)
             let reduced = TastoPalette(colorScheme: scheme, reduceTransparency: true)
             let environment = EnvironmentValues()
-            for surface in [palette.settingsSidebarFill, palette.settingsCardFill] {
+            for surface in [palette.settingsSidebarFill, palette.translucentCardFill] {
                 let opacity = surface.resolve(in: environment).opacity
                 XCTAssertGreaterThan(opacity, 0)
                 XCTAssertLessThan(opacity, palette.sectionFill.resolve(in: environment).opacity)
             }
             XCTAssertEqual(reduced.settingsSidebarFill, reduced.sectionFill)
-            XCTAssertEqual(reduced.settingsCardFill, reduced.sectionFill)
-            XCTAssertEqual(reduced.settingsSecondary, reduced.textSecondary)
+            XCTAssertEqual(reduced.translucentCardFill, reduced.sectionFill)
+            let opaqueFill = scheme == .dark ? Color(red: 0.125, green: 0.133, blue: 0.153) : .white
+            XCTAssertEqual(reduced.sectionFill, opaqueFill)
+            XCTAssertEqual(reduced.hudFallbackFill, palette.hudFallbackFill)
+        }
+    }
+
+    func testTranslucentCardTextAndPanelShortcutStatus() {
+        for scheme in [ColorScheme.light, .dark] {
+            let palette = TastoPalette(colorScheme: scheme)
+            let reduced = TastoPalette(colorScheme: scheme, reduceTransparency: true)
+            XCTAssertEqual(palette.translucentSecondary, palette.textPrimary.opacity(0.70))
+            XCTAssertEqual(reduced.translucentSecondary, reduced.textSecondary)
+            XCTAssertEqual(palette.hotkeyStatusColor(.active), palette.accent)
+            let panelInk = scheme == .light ? palette.accent.mix(with: .black, by: 0.10) : palette.accent
+            XCTAssertEqual(palette.hotkeyStatusColor(.active, inPanel: true), panelInk)
+            XCTAssertEqual(palette.hotkeyStatusColor(.off, inPanel: true), palette.translucentSecondary)
+            XCTAssertEqual(reduced.hotkeyStatusColor(.active, inPanel: true), reduced.accent)
+            XCTAssertEqual(reduced.hotkeyStatusColor(.off, inPanel: true), reduced.textSecondary)
         }
     }
 

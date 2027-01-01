@@ -217,7 +217,7 @@ struct SettingsSidebar: View {
                     Text(l10n.sidebarVersionLabel(version))
                         .font(.system(size: 11.5, weight: .regular))
                         .monospacedDigit()
-                        .foregroundStyle(palette.settingsSecondary)
+                        .foregroundStyle(palette.translucentSecondary)
                         .lineLimit(1)
                 }
             }
@@ -253,19 +253,19 @@ struct SettingsSidebar: View {
             HStack(spacing: 9) {
                 Image(systemName: item.symbol)
                     .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? palette.accent : palette.settingsSecondary)
+                    .foregroundStyle(selected ? palette.accent : palette.translucentSecondary)
                     .frame(width: 18)
                 Text(item.title(l10n))
                     .font(.system(size: 13, weight: selected ? .semibold : .medium))
                     .tracking(-0.05)
-                    .foregroundStyle(selected ? palette.textPrimary : palette.settingsSecondary)
+                    .foregroundStyle(selected ? palette.textPrimary : palette.translucentSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if item == .logs {
                     Text(logCount.formatted())
                         .font(.system(size: 10.5, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(selected ? palette.accent : palette.settingsSecondary)
+                        .foregroundStyle(selected ? palette.accent : palette.translucentSecondary)
                         .padding(.horizontal, 6.5)
                         .frame(height: 18)
                         .background(
@@ -309,7 +309,7 @@ extension SettingsDialogView {
                     .foregroundStyle(palette.textPrimary)
                 Text(tab == .shortcuts ? shortcutHelp : tab.subtitle(l10n))
                     .font(.system(size: 11.5, weight: .regular))
-                    .foregroundStyle(tab == .shortcuts && hotkeys.invalidRecording ? palette.caution : palette.settingsSecondary)
+                    .foregroundStyle(tab == .shortcuts && hotkeys.invalidRecording ? palette.caution : palette.translucentSecondary)
             }
             Spacer(minLength: 0)
             if tab == .logs {
@@ -343,7 +343,7 @@ extension SettingsDialogView {
         return VStack(alignment: .leading, spacing: 0, content: content)
             .padding(.horizontal, Self.cardHorizontalInset)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(palette.settingsCardFill))
+            .background(shape.fill(palette.translucentCardFill))
             .clipShape(shape)
             .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
@@ -362,7 +362,7 @@ extension SettingsDialogView {
                     Text(subtitle)
                         .font(.system(size: 11.5, weight: .regular))
                         .monospacedDigit()
-                        .foregroundStyle(color ?? palette.settingsSecondary)
+                        .foregroundStyle(color ?? palette.translucentSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -455,7 +455,7 @@ extension SettingsDialogView {
                 row(l10n.updatesTitle, l10n.sourceUpdates) {
                     Text(updater.versionLabel(using: l10n))
                         .font(.system(size: 11.5))
-                        .foregroundStyle(palette.settingsSecondary)
+                        .foregroundStyle(palette.translucentSecondary)
                 }
             } else {
                 row(l10n.updatesTitle, l10n.trialUpdates) {
@@ -470,17 +470,8 @@ extension SettingsDialogView {
     }
 
     private var supporterGradient: LinearGradient {
-        // Round the palette's three-decimal components to 8-bit sRGB before interpolating.
-        func roundedAccent(_ color: Color) -> Color {
-            let rgb = color.resolve(in: EnvironmentValues())
-            func channel(_ value: Float) -> Double { (Double(value) * 255).rounded() / 255 }
-            return Color(red: channel(rgb.red), green: channel(rgb.green), blue: channel(rgb.blue))
-        }
-
-        return LinearGradient(
-            colors: palette.isDark
-                ? [.white, roundedAccent(palette.accent)]
-                : [palette.textPrimary, Color(red: 8 / 255, green: 100 / 255, blue: 18 / 255)],
+        LinearGradient(
+            colors: [palette.isDark ? .white : palette.textPrimary, palette.accent],
             startPoint: .leading,
             endPoint: .trailing
         )
@@ -503,13 +494,13 @@ extension SettingsDialogView {
             if case .trial = license.status {
                 Text(l10n.trialHint)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.settingsSecondary)
+                    .foregroundStyle(palette.translucentSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if license.status.canActivate || license.status.isActivated {
                 Text(license.configurationMissing ? l10n.licenseError(.configuration) : l10n.licenseTerms)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.settingsSecondary)
+                    .foregroundStyle(palette.translucentSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if license.status.canActivate {
@@ -554,7 +545,7 @@ extension SettingsDialogView {
         let status = hotkeys.status
         card {
             row(l10n.enableShortcuts, license.status == .trialExpired ? l10n.shortcutsPaused : l10n.hotkeyStatus(status),
-                color: license.status == .trialExpired ? palette.settingsSecondary : palette.hotkeyStatusColor(status)) {
+                color: license.status == .trialExpired ? palette.translucentSecondary : palette.hotkeyStatusColor(status)) {
                 if license.status != .trialExpired && status == .permissionRequired {
                     capsule(hotkeys.hasRequestedAccess ? l10n.showInspectorHelp : l10n.accessibilityGrant,
                             action: hotkeys.requestShortcutAccess)
@@ -565,7 +556,7 @@ extension SettingsDialogView {
             if license.status != .trialExpired && (status == .permissionRequired || status == .unavailable) {
                 ShortcutActivationHelp(hotkeys: hotkeys)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(palette.settingsSecondary)
+                    .foregroundStyle(palette.translucentSecondary)
                     .padding(.bottom, 14)
             }
         }
@@ -574,7 +565,7 @@ extension SettingsDialogView {
         HStack {
             Text(shortcutHelp)
                 .font(.system(size: 11.5))
-                .foregroundStyle(hotkeys.invalidRecording ? palette.caution : palette.settingsSecondary)
+                .foregroundStyle(hotkeys.invalidRecording ? palette.caution : palette.translucentSecondary)
             Spacer()
             capsule(l10n.resetShortcuts) {
                 NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .default)
@@ -587,7 +578,7 @@ extension SettingsDialogView {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(palette.settingsSecondary)
+                .foregroundStyle(palette.translucentSecondary)
                 .padding(.leading, 6)
             card {
                 ForEach(actions) { action in
@@ -654,7 +645,7 @@ extension SettingsDialogView {
             infoRow(
                 l10n.infoHIDService,
                 hid.isServicePublished ? l10n.infoHIDActive(psm: hid.publishedPSM) : l10n.infoHIDInactive,
-                valueColor: hid.isServicePublished ? palette.accent : palette.settingsSecondary
+                valueColor: hid.isServicePublished ? palette.accent : palette.translucentSecondary
             )
             divider
             infoRow(l10n.infoPairedPeers, "\(hid.pairedDevices.count)")
@@ -673,7 +664,7 @@ extension SettingsDialogView {
             Text(value)
                 .font(.system(size: 13, weight: .regular))
                 .monospacedDigit()
-                .foregroundStyle(valueColor ?? palette.settingsSecondary)
+                .foregroundStyle(valueColor ?? palette.translucentSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(value)
@@ -745,7 +736,7 @@ private struct SettingsShortcutRow: View {
         HStack(spacing: 10) {
             Image(systemName: action.command?.symbolName ?? "arrow.triangle.2.circlepath")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(palette.settingsSecondary)
+                .foregroundStyle(palette.translucentSecondary)
                 .frame(width: 20)
             Text(title)
                 .font(.system(size: 13, weight: .medium))
@@ -783,7 +774,7 @@ private struct SettingsShortcutRow: View {
         } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(palette.settingsSecondary)
+                .foregroundStyle(palette.translucentSecondary)
                 .frame(width: 20, height: 20)
                 .background(palette.rowSelected, in: Circle())
                 // Keep the button in the focus order and fade only its artwork.
@@ -817,7 +808,7 @@ private struct SettingsShortcutRow: View {
         } else {
             Text(l10n.record)
                 .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(paused ? palette.textTertiary : (highlighted ? palette.textPrimary : palette.settingsSecondary))
+                .foregroundStyle(paused ? palette.textTertiary : (highlighted ? palette.textPrimary : palette.translucentSecondary))
                 .frame(height: 24)
                 .background {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
