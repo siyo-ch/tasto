@@ -258,5 +258,6 @@ struct CommandFeedback: Equatable, Identifiable {
     let id = UUID()
     let command: MediaCommand
     let source: CommandSource
-    let timestamp = Date()
+    /// Only the sessions that accepted this command, even if the user has since switched targets.
+    let targetAddresses: [String]
 }

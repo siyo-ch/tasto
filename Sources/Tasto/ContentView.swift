@@ -105,6 +105,7 @@ struct RemoteDeckView: View {
     @State private var guideRefreshed = false
     @State private var highlightedCommand: MediaCommand?
     @State private var highlightResetTask: Task<Void, Never>?
+    @State private var deviceMotion = DeviceCommandMotion()
 
     private var isConnected: Bool {
         hid.isReadyToSend
@@ -180,9 +181,12 @@ struct RemoteDeckView: View {
             try? await Task.sleep(for: .milliseconds(1500))
             if !Task.isCancelled { guideRefreshed = false }
         }
+        .onChange(of: coordinator.effectiveTargetAddresses) { _, _ in
+            deviceMotion = DeviceCommandMotion()
+        }
         .onChange(of: coordinator.lastFeedback?.id) { _, _ in
             guard let feedback = coordinator.lastFeedback else { return }
-            triggerCommandHighlight(feedback.command)
+            triggerCommandFeedback(feedback)
         }
         .onChange(of: hid.connectedCount) { oldCount, newCount in
             if newCount > oldCount {
@@ -194,6 +198,8 @@ struct RemoteDeckView: View {
         }
         .onDisappear {
             highlightResetTask?.cancel()
+            highlightedCommand = nil
+            deviceMotion.clearPulse()
         }
         .animation(stateAnim, value: isConnected)
         .animation(stateAnim, value: hid.connectedCount)
@@ -299,6 +305,7 @@ struct RemoteDeckView: View {
 
     private func deviceStageCard(palette: TastoPalette, l10n: L10n) -> some View {
         let devices = coordinator.visibleStageDevices
+        let targets = coordinator.effectiveTargetAddresses
         let shape = RoundedRectangle(cornerRadius: TastoLayout.sectionRadius, style: .continuous)
 
         return VStack(spacing: 4) {
@@ -337,13 +344,14 @@ struct RemoteDeckView: View {
                             ForEach(Array(devices.enumerated()), id: \.element.id) { index, device in
                                 let snap = hid.snapshot(for: device.id)
                                 let state = snap?.state ?? .disconnected
-                                let isTargeted = coordinator.effectiveTargetAddresses.contains(device.id)
+                                let isTargeted = targets.contains(device.id)
 
                                 FindMyDeviceRow(
                                     device: device,
                                     state: state,
                                     latencyMs: snap?.lastLatencyMs,
                                     isTargeted: isTargeted,
+                                    pulse: isTargeted ? deviceMotion.pulse(for: device.id) : nil,
                                     isBroadcast: coordinator.isBroadcastActive,
                                     showTargetBadge: hid.connectedCount >= 2 && state.isConnected,
                                     palette: palette,
@@ -371,6 +379,14 @@ struct RemoteDeckView: View {
                                 }
                             }
                         }
+                    }
+                    .overlayPreferenceValue(DeviceRingCenters.self) { centers in
+                        DeviceControlRings(
+                            centers: centers, targets: targets, selected: coordinator.selectedTargetAddress,
+                            motion: deviceMotion, palette: palette
+                        )
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
                 }
 
@@ -730,20 +746,11 @@ struct RemoteDeckView: View {
         let target = isConnected ? coordinator.activeControlLabel(using: l10n) : l10n.remoteStandby
 
         return VStack(spacing: 8) {
-            // Stable target device title (never changes when adjusting volume)
-            HStack(spacing: 8) {
-                sectionTitle(target, palette: palette)
-                    .help(target)
-
-                Spacer(minLength: 8)
-
-                AcousticPulseStrip(
-                    isConnected: isConnected,
-                    feedback: coordinator.lastFeedback
-                )
-            }
-            .padding(.horizontal, 6)
-            .padding(.top, 2)
+            sectionTitle(target, palette: palette)
+                .help(target)
+                .frame(maxWidth: .infinity, minHeight: 16, alignment: .leading)
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
 
             TastoGlassGroup(spacing: 8) {
                 VStack(spacing: 8) {
@@ -956,14 +963,20 @@ struct RemoteDeckView: View {
         .overlay(shape.strokeBorder(palette.hairline, lineWidth: 0.75).allowsHitTesting(false))
     }
 
-    private func triggerCommandHighlight(_ command: MediaCommand) {
+    private func triggerCommandFeedback(_ feedback: CommandFeedback) {
         highlightResetTask?.cancel()
-        highlightedCommand = command
+        highlightedCommand = feedback.command
+        deviceMotion.trigger(feedback, reduceMotion: reduceMotion)
 
         highlightResetTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 220_000_000)
-            guard !Task.isCancelled else { return }
-            highlightedCommand = nil
+            do {
+                try await Task.sleep(for: .milliseconds(220))
+                highlightedCommand = nil
+                if deviceMotion.hasPulse && !reduceMotion {
+                    try await Task.sleep(for: .milliseconds(200))
+                }
+                deviceMotion.clearPulse()
+            } catch { return }
         }
     }
 }
@@ -1063,13 +1076,14 @@ private struct UpdatePill: View {
     }
 }
 
-// MARK: - Find My Inspired Device Row (No Icon Circle Frame + Native Liquid Glass Actions)
+// MARK: - Device row and active control target
 
 private struct FindMyDeviceRow: View {
     let device: PairedClassicDevice
     let state: DeviceConnectionState
     let latencyMs: Double?
     let isTargeted: Bool
+    let pulse: DeviceCommandPulse?
     let isBroadcast: Bool
     let showTargetBadge: Bool
     let palette: TastoPalette
@@ -1092,8 +1106,10 @@ private struct FindMyDeviceRow: View {
                 isConnecting: state.isConnecting,
                 isTargeted: isTargeted,
                 palette: palette,
-                reduceMotion: reduceMotion
+                reduceMotion: reduceMotion,
+                pulse: pulse
             )
+            .anchorPreference(key: DeviceRingCenters.self, value: .center) { [device.id: $0] }
 
             VStack(alignment: .leading, spacing: 2.5) {
                 Text(device.name)
@@ -1165,7 +1181,7 @@ private struct FindMyDeviceRow: View {
     }
 }
 
-/// Bare, optically aligned device SF Symbol — no circular border or container.
+/// Keep the bare symbol and its label at fixed positions as the ring moves between rows.
 private struct DeviceGlyph: View {
     let symbolName: String
     let isConnected: Bool
@@ -1173,6 +1189,7 @@ private struct DeviceGlyph: View {
     let isTargeted: Bool
     let palette: TastoPalette
     let reduceMotion: Bool
+    var pulse: DeviceCommandPulse?
 
     @State private var pulseDim = false
 
@@ -1180,9 +1197,9 @@ private struct DeviceGlyph: View {
         Image(systemName: symbolName)
             .font(.system(size: 18, weight: .regular))
             .symbolRenderingMode(.hierarchical)
-            .foregroundStyle(glyphColor)
             .opacity(isConnecting && pulseDim ? 0.35 : 1.0)
             .frame(width: 26, height: 26, alignment: .center)
+            .modifier(DeviceSymbolFeedback(symbol: symbolName, pulse: pulse, palette: palette, idleColor: glyphColor))
             .onAppear {
                 updatePulse()
             }

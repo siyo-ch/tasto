@@ -487,7 +487,7 @@ final class TastoCoordinator: ObservableObject {
         if !targets.isEmpty {
             let delivered = hid.send(command, to: targets)
             if !delivered.isEmpty {
-                lastFeedback = CommandFeedback(command: command, source: source)
+                lastFeedback = CommandFeedback(command: command, source: source, targetAddresses: delivered)
                 if showHUD && source == .hotkey {
                     hud.showCommand(command, deviceName: activeControlLabel)
                 }

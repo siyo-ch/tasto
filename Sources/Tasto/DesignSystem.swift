@@ -714,7 +714,8 @@ struct LiquidGlassDeckKey: View {
                         ? activeColor
                         : (isEnabled ? palette.textPrimary : palette.textTertiary.opacity(0.65))
                 )
-                .symbolRenderingMode(.hierarchical)
+                // The slash is the primary layer of speaker.slash.fill, dimming the speaker in hierarchical mode.
+                .symbolRenderingMode(symbolName == MediaCommand.mute.symbolName ? .monochrome : .hierarchical)
 
             if let label {
                 Text(label)
@@ -901,126 +902,6 @@ struct GlassIconButton: View {
         .help(helpText)
         .accessibilityLabel(helpText)
         .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange, value: isActive)
-    }
-}
-
-// MARK: - Acoustic Impulse Strip (Minimal Hardware LED Meter)
-
-struct AcousticPulseStrip: View {
-    let isConnected: Bool
-    let feedback: CommandFeedback?
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    @State private var pulseActive = false
-    @State private var activeDirection: MediaCommand.PulseDirection = .center
-    @State private var activeCommand: MediaCommand?
-    @State private var decayTask: Task<Void, Never>?
-
-    private let barCount = 15
-
-    var body: some View {
-        let palette = TastoPalette(colorScheme: colorScheme)
-
-        HStack(spacing: 3) {
-            ForEach(0..<barCount, id: \.self) { index in
-                Capsule(style: .continuous)
-                    .fill(barColor(index: index, palette: palette))
-                    .frame(width: 2.5, height: barHeight(index: index))
-                    .animation(
-                        reduceMotion
-                            ? TastoMotion.reduced
-                            : .spring(response: 0.22, dampingFraction: 0.82)
-                                .delay(barDelay(index: index)),
-                        value: pulseActive
-                    )
-                    .animation(TastoMotion.stateChange, value: isConnected)
-            }
-        }
-        .frame(height: 16)
-        .accessibilityHidden(true)
-        .onChange(of: feedback?.id) { _, _ in
-            guard let feedback else { return }
-            triggerPulse(command: feedback.command)
-        }
-        .onDisappear {
-            decayTask?.cancel()
-        }
-    }
-
-    private func triggerPulse(command: MediaCommand) {
-        decayTask?.cancel()
-        activeCommand = command
-        activeDirection = command.pulseDirection
-        pulseActive = true
-
-        decayTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 280_000_000)
-            guard !Task.isCancelled else { return }
-            pulseActive = false
-        }
-    }
-
-    private func barHeight(index: Int) -> CGFloat {
-        let mid = CGFloat(barCount - 1) / 2.0
-        let distFromMid = abs(CGFloat(index) - mid) / mid
-        let normPos = CGFloat(index) / CGFloat(barCount - 1)
-
-        if !pulseActive || reduceMotion {
-            return isConnected ? (3.0 + (1.0 - distFromMid) * 2.5) : 2.5
-        }
-
-        switch activeDirection {
-        case .up:
-            return 4.0 + pow(normPos, 1.15) * 11.5
-        case .down:
-            return 4.0 + pow(1.0 - normPos, 1.15) * 11.0
-        case .center:
-            return 3.5 + pow(1.0 - distFromMid, 1.5) * 12.0
-        case .mute:
-            return 2.5
-        }
-    }
-
-    private func barColor(index: Int, palette: TastoPalette) -> Color {
-        if pulseActive {
-            if activeDirection == .mute {
-                return palette.destructive.opacity(0.84)
-            }
-            let norm = Double(index) / Double(barCount - 1)
-            let intensity: Double
-            switch activeDirection {
-            case .up: intensity = 0.35 + norm * 0.65
-            case .down: intensity = 0.35 + (1.0 - norm) * 0.65
-            case .center:
-                let dist = abs(norm - 0.5) * 2.0
-                intensity = 0.40 + (1.0 - dist) * 0.60
-            case .mute: intensity = 0.7
-            }
-            let baseColor = (activeCommand == .volumeDown) ? palette.volumeDown : palette.accentTint
-            return baseColor.opacity(intensity)
-        }
-
-        if isConnected {
-            let mid = Double(barCount - 1) / 2.0
-            let dist = abs(Double(index) - mid) / mid
-            return palette.textTertiary.opacity(0.32 + (1.0 - dist) * 0.24)
-        }
-        return palette.textTertiary.opacity(0.24)
-    }
-
-    private func barDelay(index: Int) -> Double {
-        guard pulseActive, !reduceMotion else { return 0 }
-        let step = 0.008
-        switch activeDirection {
-        case .up: return Double(index) * step
-        case .down: return Double(barCount - 1 - index) * step
-        case .center:
-            let mid = Double(barCount - 1) / 2.0
-            return abs(Double(index) - mid) * step
-        case .mute: return 0
-        }
     }
 }
 
