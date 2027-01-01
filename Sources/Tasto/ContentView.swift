@@ -976,6 +976,7 @@ private struct SyncAllButton: View {
     @State private var isHovered = false
 
     var body: some View {
+        let neutralFill = palette.isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.05)
         Button(action: action) {
             HStack(spacing: 4) {
                 Image(systemName: "dot.radiowaves.left.and.right")
@@ -985,12 +986,14 @@ private struct SyncAllButton: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(isActive ? palette.accent : palette.translucentSecondary)
-            .padding(.horizontal, 6)
-            .frame(height: 26)
+            .foregroundStyle(isActive ? palette.accent : palette.textPrimary.opacity(0.80))
+            .padding(.horizontal, 9)
+            .frame(height: 24)
             .fixedSize()
+            .background(isActive ? palette.accentSoftFill : neutralFill, in: Capsule())
+            .background(isHovered ? palette.rowHover : .clear, in: Capsule())
+            .frame(minHeight: 26)
             .contentShape(Rectangle())
-            .background(isHovered ? palette.rowHover : .clear, in: .rect(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
