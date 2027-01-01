@@ -70,15 +70,12 @@ struct L10n: Sendable {
 
     func stageHeaderTitle(
         connectedCount: Int,
-        isBroadcastActive: Bool,
         isAnyConnecting: Bool,
         hasCheckedBluetooth: Bool,
         bluetoothPoweredOn: Bool
     ) -> String {
         if connectedCount >= 2 {
-            return isBroadcastActive
-                ? t("已连接 \(connectedCount) 台\u{2003}同步控制", "\(connectedCount) Connected\u{2003}Syncing All", "\(connectedCount)대 연결됨\u{2003}동시 제어 중")
-                : t("已连接 \(connectedCount) 台", "\(connectedCount) Connected", "\(connectedCount)대 연결됨")
+            return t("已连接 \(connectedCount) 台", "\(connectedCount) Connected", "\(connectedCount)대 연결됨")
         }
         if connectedCount == 1 {
             return t("我的设备\u{2003}已连接 1 台", "My Devices\u{2003}1 Connected", "나의 기기\u{2003}1대 연결됨")

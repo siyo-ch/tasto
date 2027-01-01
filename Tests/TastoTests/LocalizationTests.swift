@@ -93,9 +93,9 @@ final class LocalizationTests: XCTestCase {
     }
 
     private func samples(_ l: L10n) -> [String] {
-        func header(_ count: Int, sync: Bool = false, connecting: Bool = false,
+        func header(_ count: Int, connecting: Bool = false,
                     checked: Bool = true, powered: Bool = true) -> String {
-            l.stageHeaderTitle(connectedCount: count, isBroadcastActive: sync, isAnyConnecting: connecting,
+            l.stageHeaderTitle(connectedCount: count, isAnyConnecting: connecting,
                                hasCheckedBluetooth: checked, bluetoothPoweredOn: powered)
         }
         var result = [
@@ -129,7 +129,7 @@ final class LocalizationTests: XCTestCase {
             l.noHCIController, l.unknownMac, l.infoHostName, l.infoHIDService, l.infoHIDInactive,
             l.infoPairedPeers, l.infoAppVersion, l.hudConnecting, l.hudDisconnectedTitle,
             l.hudDisconnectedSubtitle,
-            header(12, sync: true), header(12), header(1), header(0, connecting: true),
+            header(2), header(12), header(1), header(0, connecting: true),
             header(0, checked: false), header(0, powered: false), header(0),
             l.pairingGuideStep2(hostName: "DEVICE_NAME"), l.pairingGuideRepairNote(hostName: "DEVICE_NAME"),
             l.allConnectedTargetLabel(count: 12), l.licenseState(.activated(maskedKey: "MASKED_KEY")),

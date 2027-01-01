@@ -298,7 +298,6 @@ struct RemoteDeckView: View {
                 Text(
                     l10n.stageHeaderTitle(
                         connectedCount: hid.connectedCount,
-                        isBroadcastActive: coordinator.isBroadcastActive,
                         isAnyConnecting: hid.isAnyConnecting,
                         hasCheckedBluetooth: hid.hasCheckedBluetooth,
                         bluetoothPoweredOn: hid.bluetoothPoweredOn
