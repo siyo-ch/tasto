@@ -294,6 +294,27 @@ final class TastoCoordinator: ObservableObject {
 
     // MARK: - Lifecycle
 
+    #if DEBUG
+    // Keep Canvas out of the live coordinator's startup tasks and preference subscriptions.
+    init(previewDevices: [PairedClassicDevice], connected: [PairedClassicDevice],
+         broadcast: Bool, latencyMs: Double?) {
+        let defaults = UserDefaults(suiteName: "com.tasto.device-list-preview")!
+        let log = LogStore()
+        logger = log
+        license = LicenseManager(defaults: defaults, official: false)
+        hid = ClassicHIDTransport(previewDevices: previewDevices, connected: connected,
+                                  latencyMs: latencyMs, logger: log, license: license)
+        launchAtLogin = LaunchAtLoginController(previewLogger: log)
+        updater = UpdateChecker(logger: log, controller: nil, defaults: defaults)
+        selectedTargetAddress = connected.last?.id
+        broadcastToAllConnected = broadcast
+        pinnedDeviceAddresses = previewDevices.map(\.id)
+        showHUD = false
+        hasCompletedOnboarding = true
+        hotkeys = GlobalHotkeyMonitor(previewLogger: log, defaults: defaults)
+    }
+    #endif
+
     init() {
         let license = LicenseManager()
         self.license = license

@@ -431,6 +431,22 @@ final class GlobalHotkeyMonitor: ObservableObject {
         return context
     }
 
+    #if DEBUG
+    // Canvas only needs a snapshot. Do not poll trust, load shortcuts or install a tap.
+    init(previewLogger: LogStore, defaults: UserDefaults) {
+        logger = previewLogger
+        self.defaults = defaults
+        access = CommandAccess()
+        checkAccessibility = { false }
+        onCycle = {}
+        onCommand = { _ in }
+        shortcuts = ShortcutTable()
+        _isEnabled = Published(initialValue: true)
+        isAccessibilityTrusted = true
+        isTapRunning = true
+    }
+    #endif
+
     init(logger: LogStore, defaults: UserDefaults = .standard,
          access: CommandAccess = CommandAccess(),
          checkAccessibility: @escaping () -> Bool = AXIsProcessTrusted,

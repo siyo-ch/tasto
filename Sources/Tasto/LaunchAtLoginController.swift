@@ -17,6 +17,12 @@ final class LaunchAtLoginController: ObservableObject {
 
     private let logger: LogStore
 
+    #if DEBUG
+    init(previewLogger: LogStore) {
+        logger = previewLogger
+    }
+    #endif
+
     init(logger: LogStore) {
         self.logger = logger
         refresh()

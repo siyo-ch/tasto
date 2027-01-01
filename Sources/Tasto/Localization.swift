@@ -78,7 +78,7 @@ struct L10n: Sendable {
         if connectedCount >= 2 {
             return isBroadcastActive
                 ? t("已连接 \(connectedCount) 台\u{2003}同步控制", "\(connectedCount) Connected\u{2003}Syncing All", "\(connectedCount)대 연결됨\u{2003}동시 제어 중")
-                : t("已连接 \(connectedCount) 台\u{2003}点击切换目标", "\(connectedCount) Connected\u{2003}Click to Switch", "\(connectedCount)대 연결됨\u{2003}클릭하여 전환")
+                : t("已连接 \(connectedCount) 台", "\(connectedCount) Connected", "\(connectedCount)대 연결됨")
         }
         if connectedCount == 1 {
             return t("我的设备\u{2003}已连接 1 台", "My Devices\u{2003}1 Connected", "나의 기기\u{2003}1대 연결됨")
@@ -108,15 +108,16 @@ struct L10n: Sendable {
     func deviceSubtitle(state: DeviceConnectionState, latencyMs: Double?, isTargeted: Bool) -> String {
         switch state {
         case .connected:
+            if !isTargeted {
+                let hint = t("点击切换", "Click to switch", "클릭하여 전환")
+                guard let latencyMs else { return hint }
+                return "\(hint)\u{2002}\(latencyBadge(latencyMs))"
+            }
             if let ms = latencyMs {
                 let lat = latencyBadge(ms)
-                return isTargeted
-                    ? t("已连接\u{2002}\(lat)", "Connected\u{2002}\(lat)", "연결됨\u{2002}\(lat)")
-                    : t("在线\u{2002}\(lat)\u{2002}点击切换", "Online\u{2002}\(lat)\u{2002}Click to switch", "온라인\u{2002}\(lat)\u{2002}클릭하여 전환")
+                return t("已连接\u{2002}\(lat)", "Connected\u{2002}\(lat)", "연결됨\u{2002}\(lat)")
             }
-            return isTargeted
-                ? t("Bluetooth HID\u{2002}已就绪", "Bluetooth HID\u{2002}Ready", "Bluetooth HID\u{2002}준비됨")
-                : t("在线\u{2002}点击设为目标", "Online\u{2002}Click to control", "온라인\u{2002}클릭하여 제어")
+            return t("Bluetooth HID\u{2002}已就绪", "Bluetooth HID\u{2002}Ready", "Bluetooth HID\u{2002}준비됨")
         case .connecting:
             return t("正在建立连接…", "Connecting…", "연결 중…")
         case .failed(_, requiresAppRestart: true):

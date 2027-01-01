@@ -89,6 +89,12 @@ struct RemoteDeckView: View {
     @ObservedObject var hotkeys: GlobalHotkeyMonitor
     @ObservedObject var launchAtLogin: LaunchAtLoginController
 
+    #if DEBUG
+    var previewL10n: L10n?
+    #else
+    private var previewL10n: L10n? { nil }
+    #endif
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -108,7 +114,7 @@ struct RemoteDeckView: View {
 
     var body: some View {
         let palette = TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
-        let l10n = L10n(locale: locale)
+        let l10n = previewL10n ?? L10n(locale: locale)
         let stateAnim = reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange
 
         VStack(spacing: TastoLayout.sectionGap) {
@@ -136,7 +142,7 @@ struct RemoteDeckView: View {
         .frame(width: TastoLayout.windowWidth, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .background {
-            if surface == .popover {
+            if surface == .popover && previewL10n == nil {
                 GeometryReader { proxy in
                     PopoverWindowSizer(targetSize: proxy.size)
                         .background(MenuBarWindowAnchor(coordinator: coordinator))
@@ -158,6 +164,7 @@ struct RemoteDeckView: View {
             }
         }
         .onAppear {
+            guard previewL10n == nil else { return }
             license.refresh()
             hotkeys.refreshStatus()
             hid.refreshPairedDevices()
@@ -479,7 +486,6 @@ struct RemoteDeckView: View {
                 symbolName: "iphone",
                 isConnected: false,
                 isConnecting: !hid.hasCheckedBluetooth,
-                isTargeted: false,
                 palette: palette,
                 reduceMotion: reduceMotion
             )
@@ -1074,50 +1080,26 @@ private struct FindMyDeviceRow: View {
                 symbolName: device.symbolName,
                 isConnected: state.isConnected,
                 isConnecting: state.isConnecting,
-                isTargeted: isTargeted,
                 palette: palette,
                 reduceMotion: reduceMotion
             )
 
             VStack(alignment: .leading, spacing: 2.5) {
-                HStack(spacing: 6) {
-                    Text(device.name)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .tracking(-0.1)
-                        .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help(device.name)
+                Text(device.name)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .tracking(-0.1)
+                    .foregroundStyle(palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(device.name)
 
-                    if showTargetBadge && isTargeted {
-                        Text(isBroadcast ? l10n.badgeSync : l10n.badgeActive)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .tracking(0.15)
-                            .foregroundStyle(palette.accent)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.accentSoftFill)
-                            )
-                    }
-                }
-
-                Text(
-                    l10n.deviceSubtitle(
-                        state: state,
-                        latencyMs: latencyMs,
-                        isTargeted: isTargeted
-                    )
-                )
-                .font(.system(size: 11.5, weight: .regular))
-                .monospacedDigit()
-                .foregroundStyle(state.isFailed ? palette.caution : palette.textSecondary)
-                .lineLimit(1)
-                .minimumScaleFactor(state.isFailed ? 0.8 : 1)
-                .truncationMode(.tail)
+                subtitle
+                    .font(.system(size: 11.5, weight: .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(state.isFailed ? palette.caution : palette.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(state.isFailed ? 0.8 : 1)
+                    .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -1139,21 +1121,35 @@ private struct FindMyDeviceRow: View {
         .padding(.horizontal, 6)
         .padding(.vertical, 9)
         .background(
-            rowShape.fill(rowBackground)
+            rowShape.fill(isHovered ? palette.rowHover : Color.clear)
         )
         .onHover { isHovered = $0 }
         .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.hover, value: isHovered)
         .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.stateChange, value: isTargeted)
     }
 
-    private var rowBackground: Color {
-        if isHovered {
-            return palette.rowHover
+    @ViewBuilder
+    private var subtitle: some View {
+        let status = l10n.deviceSubtitle(state: state, latencyMs: latencyMs, isTargeted: isTargeted)
+        if showTargetBadge && isTargeted {
+            let badge = isBroadcast ? l10n.badgeSync : l10n.badgeActive
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(badge)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(palette.accent)
+                    .fixedSize(horizontal: true, vertical: false)
+                if let latencyMs {
+                    Text(l10n.latencyBadge(latencyMs))
+                }
+            }
+            // Match the 11.5 pt subtitle line until the first latency sample arrives.
+            .frame(minHeight: 14, alignment: .bottomLeading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: "\(badge)\u{2002}\(status)"))
+        } else {
+            Text(status)
+                .allowsTightening(state.isConnected && !isTargeted)
         }
-        if state.isConnected && isTargeted && showTargetBadge {
-            return palette.rowSelected
-        }
-        return Color.clear
     }
 }
 
@@ -1162,7 +1158,6 @@ private struct DeviceGlyph: View {
     let symbolName: String
     let isConnected: Bool
     let isConnecting: Bool
-    let isTargeted: Bool
     let palette: TastoPalette
     let reduceMotion: Bool
 
@@ -1184,13 +1179,7 @@ private struct DeviceGlyph: View {
     }
 
     private var glyphColor: Color {
-        if isConnected {
-            return isTargeted ? palette.accent : palette.textPrimary
-        }
-        if isConnecting {
-            return palette.textPrimary
-        }
-        return palette.textSecondary
+        isConnected || isConnecting ? palette.textPrimary : palette.textSecondary
     }
 
     private func updatePulse() {
@@ -1204,8 +1193,7 @@ private struct DeviceGlyph: View {
     }
 }
 
-/// Native Liquid Glass connection pill with strictly uniform width & height across
-/// Connect, Connecting, Connected, and Disconnect states (zero size jump or hover flicker).
+/// Reserve both labels only for the connected button so hovering never moves the text column.
 private struct ConnectionActionControl: View {
     let isConnected: Bool
     let isConnecting: Bool
@@ -1221,92 +1209,60 @@ private struct ConnectionActionControl: View {
     var body: some View {
         if isConnected {
             Button(action: onDisconnect) {
-                uniformPillContainer {
-                    connectedLabel(symbol: "checkmark", text: l10n.actionConnected)
-                        .foregroundStyle(palette.accent)
-                        .opacity(isHovered ? 0 : 1)
-
-                    connectedLabel(symbol: "xmark", text: l10n.actionDisconnect)
-                        .foregroundStyle(palette.destructive)
-                        .opacity(isHovered ? 1 : 0)
+                pill {
+                    ZStack {
+                        Text(l10n.actionConnected)
+                            .foregroundStyle(palette.accent)
+                            .opacity(isHovered ? 0 : 1)
+                        Text(l10n.actionDisconnect)
+                            .foregroundStyle(palette.destructive)
+                            .opacity(isHovered ? 1 : 0)
+                    }
                 }
-                .contentShape(Capsule(style: .continuous))
-                .tastoLiquidGlass(
-                    in: Capsule(style: .continuous),
-                    tint: (isHovered ? palette.destructive : palette.accentTint).opacity(0.20),
-                    interactive: true,
-                    reduceTransparency: reduceTransparency,
-                    fallbackColor: (isHovered ? palette.destructive : palette.accentTint).opacity(0.14)
-                )
             }
             .buttonStyle(.plain)
             .onHover { isHovered = $0 }
             .animation(reduceMotion ? TastoMotion.reduced : TastoMotion.hover, value: isHovered)
-            .accessibilityLabel(isHovered ? l10n.actionDisconnect : l10n.actionConnected)
+            .accessibilityLabel(l10n.actionDisconnect)
+            .accessibilityValue(l10n.actionConnected)
         } else if isConnecting {
-            uniformPillContainer {
-                connectingLabel
+            pill {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.68)
+                    .frame(width: 14, height: 14)
+                    .accessibilityLabel(l10n.actionConnecting)
             }
-            .tastoLiquidGlass(
-                in: Capsule(style: .continuous),
-                reduceTransparency: reduceTransparency,
-                fallbackColor: palette.fallbackGlassFill
-            )
         } else {
             Button(action: onConnect) {
-                uniformPillContainer {
+                pill {
                     Text(l10n.actionConnect)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .tracking(0.1)
                         .foregroundStyle(palette.textPrimary)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .contentShape(Capsule(style: .continuous))
-                .tastoLiquidGlass(
-                    in: Capsule(style: .continuous),
-                    interactive: true,
-                    reduceTransparency: reduceTransparency,
-                    fallbackColor: palette.fallbackGlassFill
-                )
             }
             .buttonStyle(.plain)
         }
     }
 
-    private func uniformPillContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        ZStack {
-            // Shared hidden sizing references guarantee identical capsule width across all states
-            connectedLabel(symbol: "checkmark", text: l10n.actionConnected)
-                .opacity(0)
-                .accessibilityHidden(true)
-            connectedLabel(symbol: "xmark", text: l10n.actionDisconnect)
-                .opacity(0)
-                .accessibilityHidden(true)
-
-            content()
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-    }
-
-    private var connectingLabel: some View {
-        ProgressView()
-            .controlSize(.small)
-            .scaleEffect(0.68)
-            .frame(width: 14, height: 14)
-            .accessibilityLabel(l10n.actionConnecting)
-    }
-
-    private func connectedLabel(symbol: String, text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: symbol)
-                .font(.system(size: 9.5, weight: .bold))
-            Text(text)
-                .font(.system(size: 11.5, weight: .semibold))
-                .tracking(0.1)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-        }
+    private func pill<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let tint = isHovered ? palette.destructive : palette.accentTint
+        let shape = Capsule(style: .continuous)
+        return content()
+            .font(.system(size: 11, weight: .medium))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8)
+            .frame(minWidth: 40)
+            .frame(height: 24)
+            .tastoLiquidGlass(
+                in: shape,
+                tint: isConnected ? tint.opacity(0.20) : nil,
+                interactive: !isConnecting,
+                reduceTransparency: reduceTransparency,
+                fallbackColor: isConnected ? tint.opacity(0.14) : palette.fallbackGlassFill
+            )
+            // Keep the original hit height outside the visible glass.
+            .frame(height: 28)
+            .contentShape(shape)
     }
 }

@@ -11,6 +11,11 @@ enum TastoEntry {
     private static let resolveArgument = "--resolve-classic-names"
 
     @MainActor static func main() throws {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" {
+            return PanelPreviewHost.main()
+        }
+        #endif
         switch CommandLine.arguments.dropFirst().first {
         case listArgument:
             alarm(10)

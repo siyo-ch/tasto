@@ -231,6 +231,27 @@ final class ClassicHIDTransport: NSObject, ObservableObject {
         installSystemLifecycleObservers()
     }
 
+    #if DEBUG
+    // Canvas reads snapshots without installing Bluetooth observers or opening a session.
+    init(previewDevices: [PairedClassicDevice], connected: [PairedClassicDevice],
+         latencyMs: Double?, logger: LogStore, license: LicenseManager) {
+        self.logger = logger
+        self.license = license
+        sanitizer = LiveClassicBluetoothSanitizer(coordinatorClass: nil)
+        super.init()
+        pairedDevices = previewDevices
+        hasCheckedBluetooth = true
+        bluetoothPoweredOn = true
+        connectedDevices = connected
+        lastLatencyMs = latencyMs
+        for device in connected {
+            sessionSnapshots[device.id] = DeviceSessionSnapshot(
+                address: device.id, name: device.name, state: .connected, lastLatencyMs: latencyMs
+            )
+        }
+    }
+    #endif
+
     isolated deinit {
         for observer in lifecycleObservers {
             NotificationCenter.default.removeObserver(observer)
