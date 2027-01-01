@@ -103,13 +103,29 @@ final class SettingsSidebarTests: XCTestCase {
         }
     }
 
+    func testGeneralEndsWithLicenseAfterUpdatesForEveryBuild() {
+        XCTAssertEqual(GeneralSettingsSection.allCases, [.preferences, .softwareUpdates, .license])
+
+        let states: [(LicenseStatus, Bool)] = [
+            (.openSourceBuild, true), (.legacyComplimentary, true),
+            (.trial(remaining: 5, lastDay: false), false), (.trial(remaining: 1, lastDay: true), false),
+            (.trialExpired, false), (.activated(maskedKey: "…"), false)
+        ]
+        for (status, footer) in states {
+            for tab in SettingsTab.allCases {
+                XCTAssertEqual(tab.showsLicenseFooter(for: status), tab == .general && footer, "\(tab) \(status)")
+            }
+        }
+    }
+
     @MainActor
     func testPageHeaderAndContentPositionsAcrossTabsAndLicenses() throws {
-        func rows(supporterFooter: Bool) throws -> (header: Int, card: Int) {
-            let page = SettingsContentColumn(showsSupporterFooter: supporterFooter) {
+        func rows(_ tab: SettingsTab, _ status: LicenseStatus) throws -> (header: Int, text: Int) {
+            let padding = tab.rowVerticalPadding(for: status)
+            let page = SettingsContentColumn(rowVerticalPadding: padding) {
                 Color.black.frame(height: 36)
             } content: {
-                Color.black.frame(height: 1)
+                Color.black.frame(height: 1).padding(.vertical, padding)
             }
             let renderer = ImageRenderer(content: page.frame(width: 500, height: SettingsWindowController.size.height))
             renderer.scale = 2
@@ -121,12 +137,12 @@ final class SettingsSidebarTests: XCTestCase {
             return (try XCTUnwrap(occupied.first), try XCTUnwrap(occupied.last))
         }
 
-        let standard = try rows(supporterFooter: false)
-        let supporter = try rows(supporterFooter: true)
-        XCTAssertEqual(standard.header, 42 * 2)
-        XCTAssertEqual(standard.card, (42 + 36 + 16 + 1) * 2 - 1)
-        XCTAssertEqual(supporter.header, standard.header)
-        // Supporter rows have two additional points of padding above their text.
-        XCTAssertEqual(supporter.card + 4, standard.card)
+        for tab in SettingsTab.allCases {
+            for status in [LicenseStatus.openSourceBuild, .legacyComplimentary, .trialExpired, .activated(maskedKey: "…")] {
+                let positions = try rows(tab, status)
+                XCTAssertEqual(positions.header, 42 * 2)
+                XCTAssertEqual(positions.text, (42 + 36 + 29 + 1) * 2 - 1)
+            }
+        }
     }
 }

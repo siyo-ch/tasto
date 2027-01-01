@@ -248,7 +248,7 @@ struct RemoteDeckView: View {
                     }
 
                     GlassIconButton(
-                        "slider.horizontal.3",
+                        "gearshape",
                         help: l10n.showInspectorHelp
                     ) {
                         coordinator.openSettingsWindow()

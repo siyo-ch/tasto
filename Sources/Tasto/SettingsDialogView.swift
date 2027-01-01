@@ -83,6 +83,20 @@ enum SettingsTab: Hashable, CaseIterable {
         case .logs: l10n.logsHeader
         }
     }
+
+    func showsLicenseFooter(for status: LicenseStatus) -> Bool {
+        self == .general && !status.canActivate && !status.isActivated
+    }
+
+    func rowVerticalPadding(for status: LicenseStatus) -> CGFloat {
+        guard self == .general else { return 13 }
+        // Leave room for the activation or deactivation controls below Software Updates.
+        return showsLicenseFooter(for: status) ? 15 : 10
+    }
+}
+
+enum GeneralSettingsSection: CaseIterable, Hashable {
+    case preferences, softwareUpdates, license
 }
 
 struct SettingsDialogView: View {
@@ -106,7 +120,8 @@ struct SettingsDialogView: View {
     @State private var deactivationError: LicenseFailure?
 
     private var tab: SettingsTab { coordinator.selectedSettingsTab }
-    private var showsSupporterFooter: Bool { tab == .general && license.status == .legacyComplimentary }
+    private var showsLicenseFooter: Bool { tab.showsLicenseFooter(for: license.status) }
+    private var rowVerticalPadding: CGFloat { tab.rowVerticalPadding(for: license.status) }
     private var l10n: L10n { L10n(locale: locale) }
     private var palette: TastoPalette {
         TastoPalette(colorScheme: colorScheme, reduceTransparency: reduceTransparency)
@@ -123,17 +138,17 @@ struct SettingsDialogView: View {
                 .frame(width: 0.75)
                 .frame(maxHeight: .infinity)
             if tab == .logs {
-                SettingsContentColumn(showsSupporterFooter: false, bottomPadding: 20) {
+                SettingsContentColumn(rowVerticalPadding: rowVerticalPadding, bottomPadding: 20) {
                     pageHeader
                 } content: {
                     console
                 }
             } else {
                 ScrollView(.vertical) {
-                    SettingsContentColumn(showsSupporterFooter: showsSupporterFooter) {
+                    SettingsContentColumn(rowVerticalPadding: rowVerticalPadding) {
                         pageHeader
                     } content: {
-                        VStack(alignment: .leading, spacing: showsSupporterFooter ? 24 : 14) {
+                        VStack(alignment: .leading, spacing: showsLicenseFooter ? 24 : 14) {
                             switch tab {
                             case .general: general
                             case .shortcuts: shortcuts
@@ -177,13 +192,14 @@ struct SettingsDialogView: View {
 }
 
 struct SettingsContentColumn<Header: View, Content: View>: View {
-    let showsSupporterFooter: Bool
+    let rowVerticalPadding: CGFloat
     var bottomPadding: CGFloat = 24
     @ViewBuilder let header: Header
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: showsSupporterFooter ? 14 : 16) {
+        // Keep the first row's text 29 points below the header across row densities.
+        VStack(alignment: .leading, spacing: 29 - rowVerticalPadding) {
             header
             content
         }
@@ -369,7 +385,7 @@ extension SettingsDialogView {
             Spacer(minLength: 0)
             controls()
         }
-        .padding(.vertical, showsSupporterFooter ? 15 : 13)
+        .padding(.vertical, rowVerticalPadding)
     }
 
     private func toggle(_ title: String, _ binding: Binding<Bool>) -> some View {
@@ -412,7 +428,22 @@ extension SettingsDialogView {
 
     // MARK: - General
 
-    @ViewBuilder private var general: some View {
+    private var general: some View {
+        ForEach(GeneralSettingsSection.allCases, id: \.self) { section in
+            switch section {
+            case .preferences: preferencesCard
+            case .softwareUpdates: softwareUpdatesCard
+            case .license:
+                if showsLicenseFooter {
+                    licenseContent.padding(.horizontal, Self.cardHorizontalInset)
+                } else {
+                    card { licenseContent }
+                }
+            }
+        }
+    }
+
+    private var preferencesCard: some View {
         card {
             row(l10n.launchAtLoginTitle, loginSubtitle,
                 color: launchAtLogin.requiresApproval || launchAtLogin.statusError != nil ? palette.caution : nil) {
@@ -434,9 +465,9 @@ extension SettingsDialogView {
                 toggle(l10n.showInMenuBarTitle, $menuBar.showInMenuBar)
             }
         }
-        if !showsSupporterFooter {
-            card { licenseContent }
-        }
+    }
+
+    private var softwareUpdatesCard: some View {
         card {
             if license.status.permitsAutomaticUpdates {
                 row(l10n.updatesTitle, updater.versionLabel(using: l10n)) {
@@ -464,9 +495,6 @@ extension SettingsDialogView {
                 }
             }
         }
-        if showsSupporterFooter {
-            licenseContent.padding(.horizontal, Self.cardHorizontalInset)
-        }
     }
 
     private var supporterGradient: LinearGradient {
@@ -485,7 +513,7 @@ extension SettingsDialogView {
                 Spacer(minLength: 0)
                 let value = Text(l10n.licenseState(license.status))
                     .font(.system(size: 12, weight: .medium))
-                if showsSupporterFooter {
+                if license.status == .legacyComplimentary {
                     value.foregroundStyle(supporterGradient)
                 } else {
                     value.foregroundStyle(license.status == .trialExpired ? palette.textPrimary : palette.accent)
@@ -525,7 +553,7 @@ extension SettingsDialogView {
                 }
             }
         }
-        .padding(.vertical, showsSupporterFooter ? 4 : 13)
+        .padding(.vertical, showsLicenseFooter ? 4 : rowVerticalPadding)
     }
 
     private var loginSubtitle: String {
