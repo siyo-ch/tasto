@@ -485,6 +485,7 @@ struct RemoteDeckView: View {
                 symbolName: "iphone",
                 isConnected: false,
                 isConnecting: !hid.hasCheckedBluetooth,
+                isTargeted: false,
                 palette: palette,
                 reduceMotion: reduceMotion
             )
@@ -1079,6 +1080,7 @@ private struct FindMyDeviceRow: View {
                 symbolName: device.symbolName,
                 isConnected: state.isConnected,
                 isConnecting: state.isConnecting,
+                isTargeted: isTargeted,
                 palette: palette,
                 reduceMotion: reduceMotion
             )
@@ -1109,6 +1111,7 @@ private struct FindMyDeviceRow: View {
             ConnectionActionControl(
                 isConnected: state.isConnected,
                 isConnecting: state.isConnecting,
+                isTargeted: isTargeted,
                 palette: palette,
                 l10n: l10n,
                 reduceMotion: reduceMotion,
@@ -1134,7 +1137,7 @@ private struct FindMyDeviceRow: View {
             let badge = isBroadcast ? l10n.badgeSync : l10n.badgeActive
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(badge)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 10, weight: isBroadcast ? .medium : .semibold))
                     .foregroundStyle(palette.accent)
                     .fixedSize(horizontal: true, vertical: false)
                 if let latencyMs {
@@ -1157,6 +1160,7 @@ private struct DeviceGlyph: View {
     let symbolName: String
     let isConnected: Bool
     let isConnecting: Bool
+    let isTargeted: Bool
     let palette: TastoPalette
     let reduceMotion: Bool
 
@@ -1178,7 +1182,8 @@ private struct DeviceGlyph: View {
     }
 
     private var glyphColor: Color {
-        isConnected || isConnecting ? palette.textPrimary : palette.textSecondary
+        if isConnected && isTargeted { return palette.accent }
+        return isConnected || isConnecting ? palette.textPrimary : palette.textSecondary
     }
 
     private func updatePulse() {
@@ -1196,6 +1201,7 @@ private struct DeviceGlyph: View {
 private struct ConnectionActionControl: View {
     let isConnected: Bool
     let isConnecting: Bool
+    let isTargeted: Bool
     let palette: TastoPalette
     let l10n: L10n
     let reduceMotion: Bool
@@ -1211,7 +1217,7 @@ private struct ConnectionActionControl: View {
                 pill {
                     ZStack {
                         Text(l10n.actionConnected)
-                            .foregroundStyle(palette.accent)
+                            .foregroundStyle(isTargeted ? palette.accent : palette.textPrimary)
                             .opacity(isHovered ? 0 : 1)
                         Text(l10n.actionDisconnect)
                             .foregroundStyle(palette.destructive)
@@ -1244,6 +1250,7 @@ private struct ConnectionActionControl: View {
     }
 
     private func pill<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let showTint = isConnected && (isTargeted || isHovered)
         let tint = isHovered ? palette.destructive : palette.accentTint
         let shape = Capsule(style: .continuous)
         return content()
@@ -1255,10 +1262,10 @@ private struct ConnectionActionControl: View {
             .frame(height: 24)
             .tastoLiquidGlass(
                 in: shape,
-                tint: isConnected ? tint.opacity(0.20) : nil,
+                tint: showTint ? tint.opacity(0.20) : nil,
                 interactive: !isConnecting,
                 reduceTransparency: reduceTransparency,
-                fallbackColor: isConnected ? tint.opacity(0.14) : palette.fallbackGlassFill
+                fallbackColor: showTint ? tint.opacity(0.14) : palette.fallbackGlassFill
             )
             // Keep the original hit height outside the visible glass.
             .frame(height: 28)
